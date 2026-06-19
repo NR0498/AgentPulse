@@ -1,0 +1,9 @@
+anthropic==0.34.0
+boto3==1.34.100
+celery[redis]==5.4.0
+fastapi==0.110.0
+psycopg[binary]==3.2.13
+python-dotenv==1.0.1
+redis==5.0.4
+sqlalchemy==2.0.51
+uvicorn==0.29.0

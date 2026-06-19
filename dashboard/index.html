@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AgentPulse — explainable, self-healing task orchestration.">
+  <title>AgentPulse · Operations Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="noise"></div>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="AgentPulse home">
+      <span class="brand-mark"><i></i><i></i><i></i></span>
+      <span>Agent<span>Pulse</span></span>
+    </a>
+    <div class="system-status">
+      <span class="live-dot"></span>
+      <span id="systemMode">Connecting</span>
+    </div>
+    <a class="docs-link" href="/api/docs" target="_blank">API docs <span>↗</span></a>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <div class="eyebrow">Autonomous recovery control plane</div>
+        <h1>Failures happen.<br><em>Recovery should be intelligent.</em></h1>
+        <p>Submit distributed jobs, inspect failures, and let an explainable AI agent choose the safest recovery path.</p>
+      </div>
+      <div class="hero-orbit" aria-hidden="true">
+        <div class="orbit orbit-a"></div>
+        <div class="orbit orbit-b"></div>
+        <div class="core"><span></span></div>
+        <span class="node n1"></span><span class="node n2"></span><span class="node n3"></span>
+      </div>
+    </section>
+
+    <section class="stats-grid" aria-label="System metrics">
+      <article class="metric">
+        <div class="metric-label">Total executions</div>
+        <strong id="totalMetric">0</strong>
+        <span class="metric-note">All recorded jobs</span>
+      </article>
+      <article class="metric accent">
+        <div class="metric-label">Success rate</div>
+        <strong><span id="successMetric">0</span><small>%</small></strong>
+        <span class="metric-note">First pass + recovered</span>
+      </article>
+      <article class="metric">
+        <div class="metric-label">Open failures</div>
+        <strong id="failureMetric">0</strong>
+        <span class="metric-note">Awaiting diagnosis</span>
+      </article>
+      <article class="metric">
+        <div class="metric-label">Agent confidence</div>
+        <strong><span id="confidenceMetric">0</span><small>%</small></strong>
+        <span class="metric-note">Average decision score</span>
+      </article>
+    </section>
+
+    <section class="workspace">
+      <div class="panel launch-panel">
+        <div class="panel-heading">
+          <div><span class="kicker">Task launcher</span><h2>Trigger a workload</h2></div>
+          <span class="shortcut">Safe catalog</span>
+        </div>
+        <form id="taskForm">
+          <label for="taskType">Workload type</label>
+          <select id="taskType" name="taskType"></select>
+          <p id="taskDescription" class="field-help"></p>
+          <label for="payload">Input payload <span>JSON</span></label>
+          <textarea id="payload" name="payload" spellcheck="false"></textarea>
+          <div class="form-actions">
+            <button class="button primary" type="submit" id="submitButton">
+              <span>Run task</span><b>→</b>
+            </button>
+            <button class="button ghost" type="button" id="demoButton">Launch incident demo</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel agent-panel">
+        <div class="panel-heading">
+          <div><span class="kicker">Recovery agent</span><h2>Decision engine</h2></div>
+          <button class="icon-button" id="refreshButton" aria-label="Refresh dashboard">↻</button>
+        </div>
+        <div class="agent-visual">
+          <div class="pulse-ring"><div class="pulse-core">AP</div></div>
+          <div>
+            <strong id="agentState">Standing by</strong>
+            <p id="agentDetail">No unresolved failures detected.</p>
+          </div>
+        </div>
+        <button class="button agent-button" id="agentButton">
+          <span>Diagnose all failures</span><b>⌁</b>
+        </button>
+        <div class="action-key">
+          <span>RETRY</span><span>FIX</span><span>REASSIGN</span><span>ESCALATE</span><span>DLQ</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="activity-section">
+      <div class="section-heading">
+        <div><span class="kicker">Live operations</span><h2>Execution timeline</h2></div>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-view="tasks">Tasks</button>
+          <button class="tab" data-view="decisions">Agent decisions</button>
+        </div>
+      </div>
+      <div class="activity-list" id="activityList">
+        <div class="empty-state"><div class="empty-icon">⌁</div><strong>No activity yet</strong><p>Run a task to start the operations timeline.</p></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
+
