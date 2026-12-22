@@ -1,12 +1,34 @@
-const state = { catalog: [], view: "tasks", tasks: [], decisions: [] };
+const state = { catalog: [], view: "tasks", tasks: [], decisions: [], apiKey: sessionStorage.getItem("agentpulse_api_key") || "" };
 const $ = (selector) => document.querySelector(selector);
 
+function updateKeyButton() {
+  const button = $("#apiKeyButton");
+  if (!button) return;
+  button.textContent = state.apiKey ? "API key ✓" : "API key";
+  button.classList.toggle("active", Boolean(state.apiKey));
+}
+
+function promptApiKey() {
+  const entered = window.prompt("Enter X-API-Key (leave empty to clear):", state.apiKey);
+  if (entered === null) return false;
+  state.apiKey = entered.trim();
+  if (state.apiKey) sessionStorage.setItem("agentpulse_api_key", state.apiKey);
+  else sessionStorage.removeItem("agentpulse_api_key");
+  updateKeyButton();
+  return true;
+}
+
 async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (state.apiKey) headers["X-API-Key"] = state.apiKey;
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers,
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    throw new Error("API key required — click 'API key' in the top bar to authenticate.");
+  }
   if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
   return data;
 }
@@ -75,9 +97,10 @@ function renderActivity() {
     return;
   }
   if (!state.tasks.length) return list.innerHTML = empty("No activity yet", "Run a task to start the operations timeline.");
+  const statusGlyph = (s) => ({ SUCCESS: "✓", FAILED: "!", ESCALATED: "⚑", DEAD_LETTERED: "×" }[s] || "·");
   list.innerHTML = state.tasks.map(item => `
     <article class="activity-row">
-      <span class="status-icon status-${item.status}">${item.status === "SUCCESS" ? "✓" : item.status === "FAILED" ? "!" : "·"}</span>
+      <span class="status-icon status-${item.status}">${statusGlyph(item.status)}</span>
       <div class="row-title"><strong>${escapeHtml(item.task_type.replaceAll("_", " "))}</strong><span>${escapeHtml(item.error_message || `Completed by ${item.worker}`)}</span></div>
       <div class="row-meta hide-mobile"><span class="badge">${item.status}</span></div>
       <div class="row-meta mono hide-mobile">${item.duration_ms ?? "—"} ms · ${item.attempts} try</div>
@@ -143,6 +166,11 @@ $("#activityList").addEventListener("click", async event => {
   } catch (error) { toast(error.message, true); }
 });
 
+$("#apiKeyButton")?.addEventListener("click", () => {
+  if (promptApiKey()) load();
+});
+
+updateKeyButton();
 load();
 setInterval(load, 15000);
 

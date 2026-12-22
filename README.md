@@ -93,10 +93,10 @@ python demo.py
    docker compose up -d
    ```
 
-3. Start the worker:
+3. Start the worker(s) (or run the full containerized stack with `docker compose --profile app up -d --build`):
 
    ```bash
-   celery -A workers.celery_app worker --loglevel=info
+   celery -A workers.celery_app worker -Q default,high-memory --loglevel=info
    ```
 
 4. Start the API:
@@ -139,8 +139,8 @@ For real asynchronous work:
 - set the same `REDIS_URL` and `DATABASE_URL` on API and workers;
 - use a managed Redis provider;
 - set AWS credentials or workload identity for SQS;
-- set `API_KEY` and send it as `X-API-Key` from trusted clients;
-- replace `allow_origins=["*"]` with the production dashboard origin if disabling public demo mode.
+- set `API_KEY` and send it as `X-API-Key` from trusted clients (or enter it via the top-bar **API key** button in the dashboard);
+- set `CORS_ORIGINS` (comma-separated origins) when disabling public demo mode.
 
 ## API
 
@@ -183,16 +183,19 @@ For internet-scale use, move rate limiting to Redis, add user authentication/RBA
 ## Project structure
 
 ```text
+.github/workflows/ci.yml  GitHub Actions CI (Ruff, Pytest, Redis smoke, Docker build)
+Dockerfile                Production container image for API and Celery workers
+pyproject.toml            Pytest and Ruff configuration
 api/index.py              Vercel Python entrypoint
 dashboard/                Operations console
 agent.py                  LLM/policy diagnosis and SQS publishing
-workers.py                Celery and inline task execution
+workers.py                Celery (default + high-memory queues) and inline execution
 task_catalog.py           Safe demo workload definitions
 database.py               Persistence models and queries
 main.py                   FastAPI routes and static dashboard serving
 demo.py                   End-to-end terminal demo
-tests/                    API and recovery tests
-docker-compose.yml        Redis and LocalStack
+tests/                    API, recovery, auth, and URL tests
+docker-compose.yml        Redis, LocalStack, and optional full containerized stack
 vercel.json               Serverless deployment configuration
 ```
 

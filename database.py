@@ -1,15 +1,33 @@
 from __future__ import annotations
 
 import json
+import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, create_engine, func, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    and_,
+    create_engine,
+    exists,
+    func,
+    inspect,
+    select,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from config import settings
+
+logger = logging.getLogger("agentpulse.database")
 
 
 def utcnow() -> datetime:
@@ -61,6 +79,7 @@ class AgentDecision(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("task_logs.id"), index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
     action: Mapped[str] = mapped_column(String(32), index=True)
     reasoning: Mapped[str] = mapped_column(Text)
     postmortem: Mapped[str] = mapped_column(Text)
@@ -74,6 +93,7 @@ class AgentDecision(Base):
         return {
             "id": self.id,
             "task_id": self.task_id,
+            "attempt": self.attempt,
             "action": self.action,
             "reasoning": self.reasoning,
             "postmortem": self.postmortem,
@@ -92,9 +112,49 @@ if settings.resolved_database_url == "sqlite:///:memory:":
 engine = create_engine(settings.resolved_database_url, **engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
+_init_lock = threading.Lock()
+_initialized = False
+
 
 def init() -> None:
-    Base.metadata.create_all(engine)
+    global _initialized
+    with _init_lock:
+        Base.metadata.create_all(engine)
+        _ensure_schema_columns()
+        _initialized = True
+
+
+def _ensure_schema_columns() -> None:
+    inspector = inspect(engine)
+    if "agent_decisions" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("agent_decisions")}
+    if "attempt" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE agent_decisions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"))
+        logger.info("Added missing 'attempt' column to agent_decisions table")
+
+
+def ensure_initialized() -> None:
+    if _initialized or settings.skip_auto_init:
+        return
+    init()
+
+
+def _session() -> Session:
+    ensure_initialized()
+    return SessionLocal()
+
+
+def check_database_health() -> bool:
+    try:
+        ensure_initialized()
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return True
+    except Exception as exc:
+        logger.warning("Database health check failed: %s", exc)
+        return False
 
 
 def create_task(task_type: str, payload: dict[str, Any], worker: str = "inline") -> dict[str, Any]:
@@ -105,14 +165,14 @@ def create_task(task_type: str, payload: dict[str, Any], worker: str = "inline")
         payload_json=json.dumps(payload),
         worker=worker,
     )
-    with SessionLocal() as session:
+    with _session() as session:
         session.add(task)
         session.commit()
         return task.to_dict()
 
 
 def update_task(task_id: str, **fields: Any) -> dict[str, Any] | None:
-    with SessionLocal() as session:
+    with _session() as session:
         task = session.get(TaskLog, task_id)
         if not task:
             return None
@@ -127,34 +187,53 @@ def update_task(task_id: str, **fields: Any) -> dict[str, Any] | None:
 
 
 def get_task(task_id: str) -> dict[str, Any] | None:
-    with SessionLocal() as session:
+    with _session() as session:
         task = session.get(TaskLog, task_id)
         return task.to_dict() if task else None
 
 
 def list_tasks(status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-    with SessionLocal() as session:
+    with _session() as session:
         query = select(TaskLog).order_by(TaskLog.created_at.desc()).limit(limit)
         if status:
             query = query.where(TaskLog.status == status)
         return [item.to_dict() for item in session.scalars(query)]
 
 
-def unresolved_failures(limit: int = 100) -> list[dict[str, Any]]:
-    with SessionLocal() as session:
-        query = (
-            select(TaskLog)
-            .where(TaskLog.status == "FAILED", TaskLog.resolved_at.is_(None))
-            .order_by(TaskLog.created_at.asc())
-            .limit(limit)
-        )
+def unresolved_failures(limit: int = 100, undecided_only: bool = False) -> list[dict[str, Any]]:
+    with _session() as session:
+        query = select(TaskLog).where(TaskLog.status == "FAILED", TaskLog.resolved_at.is_(None))
+        if undecided_only:
+            has_decision = exists(
+                select(AgentDecision.id).where(
+                    and_(
+                        AgentDecision.task_id == TaskLog.id,
+                        AgentDecision.attempt == TaskLog.attempts,
+                    )
+                )
+            )
+            query = query.where(~has_decision)
+        query = query.order_by(TaskLog.created_at.asc()).limit(limit)
         return [item.to_dict() for item in session.scalars(query)]
 
 
-def save_decision(task_id: str, decision: dict[str, Any]) -> dict[str, Any]:
+def get_decision_for_attempt(task_id: str, attempt: int) -> dict[str, Any] | None:
+    with _session() as session:
+        query = (
+            select(AgentDecision)
+            .where(AgentDecision.task_id == task_id, AgentDecision.attempt == attempt)
+            .order_by(AgentDecision.created_at.desc())
+            .limit(1)
+        )
+        record = session.scalar(query)
+        return record.to_dict() if record else None
+
+
+def save_decision(task_id: str, decision: dict[str, Any], attempt: int = 1) -> dict[str, Any]:
     record = AgentDecision(
         id=str(uuid.uuid4()),
         task_id=task_id,
+        attempt=attempt,
         action=decision["action"],
         reasoning=decision["reasoning"],
         postmortem=decision["postmortem"],
@@ -162,14 +241,14 @@ def save_decision(task_id: str, decision: dict[str, Any]) -> dict[str, Any]:
         source=decision.get("source", "heuristic"),
         published=bool(decision.get("published", False)),
     )
-    with SessionLocal() as session:
+    with _session() as session:
         session.add(record)
         session.commit()
         return record.to_dict()
 
 
 def mark_decision_published(decision_id: str) -> None:
-    with SessionLocal() as session:
+    with _session() as session:
         decision = session.get(AgentDecision, decision_id)
         if decision:
             decision.published = True
@@ -177,13 +256,13 @@ def mark_decision_published(decision_id: str) -> None:
 
 
 def list_decisions(limit: int = 100) -> list[dict[str, Any]]:
-    with SessionLocal() as session:
+    with _session() as session:
         query = select(AgentDecision).order_by(AgentDecision.created_at.desc()).limit(limit)
         return [item.to_dict() for item in session.scalars(query)]
 
 
 def dashboard_stats() -> dict[str, Any]:
-    with SessionLocal() as session:
+    with _session() as session:
         total = session.scalar(select(func.count()).select_from(TaskLog)) or 0
         by_status = dict(
             session.execute(select(TaskLog.status, func.count()).group_by(TaskLog.status)).all()
@@ -193,18 +272,20 @@ def dashboard_stats() -> dict[str, Any]:
         action_rows = session.execute(
             select(AgentDecision.action, func.count()).group_by(AgentDecision.action)
         ).all()
+        escalated = by_status.get("ESCALATED", 0)
+        dead_lettered = by_status.get("DEAD_LETTERED", 0)
+        resolved = by_status.get("RESOLVED", 0) + escalated + dead_lettered
         return {
             "total": total,
             "pending": by_status.get("PENDING", 0),
             "running": by_status.get("RUNNING", 0),
             "success": by_status.get("SUCCESS", 0),
             "failure": by_status.get("FAILED", 0),
-            "resolved": by_status.get("RESOLVED", 0),
+            "escalated": escalated,
+            "dead_lettered": dead_lettered,
+            "resolved": resolved,
             "decisions": decisions,
             "success_rate": round((by_status.get("SUCCESS", 0) / total * 100), 1) if total else 0,
             "avg_confidence": round(float(avg_confidence) * 100, 1),
             "actions": {name: count for name, count in action_rows},
         }
-
-
-init()

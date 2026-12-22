@@ -26,3 +26,58 @@ services:
       timeout: 3s
       retries: 15
 
+  api:
+    build: .
+    profiles: ["app"]
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: us-east-1
+      SQS_QUEUE_NAME: agentpulse-decisions
+      DATABASE_URL: ${DATABASE_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+    volumes:
+      - agentpulse_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  worker:
+    build: .
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["celery", "-A", "workers.celery_app", "worker", "-Q", "default", "--loglevel=info"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${DATABASE_URL:-}
+    volumes:
+      - agentpulse_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker-high-memory:
+    build: .
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["celery", "-A", "workers.celery_app", "worker", "-Q", "high-memory", "--loglevel=info"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${DATABASE_URL:-}
+    volumes:
+      - agentpulse_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  agentpulse_data:

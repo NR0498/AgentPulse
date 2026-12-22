@@ -13,7 +13,7 @@ def main() -> None:
         result = run_task(task["id"], task_type, payload)
         print(f"[TASK] {task_type}: {result['status']}")
 
-    for failure in unresolved_failures():
+    for failure in unresolved_failures(undecided_only=True):
         decision = process_failure(failure)
         print(f"[AGENT] {failure['task_type']}: {decision['action']} ({decision['confidence']:.0%})")
 
