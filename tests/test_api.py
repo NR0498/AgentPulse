@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import agent
 import main
-from config import normalize_database_url
+from config import ensure_sqlite_parent_dir, normalize_database_url
 from database import list_decisions
 
 client = TestClient(main.app)
@@ -149,13 +149,19 @@ def test_api_key_authorization():
         assert allowed.status_code == 200
 
 
-def test_normalize_database_url():
+def test_normalize_database_url(tmp_path):
     assert normalize_database_url("postgres://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
     assert normalize_database_url("postgresql://u:p@host/db?sslmode=require") == (
         "postgresql+psycopg://u:p@host/db?sslmode=require"
     )
     assert normalize_database_url("postgresql+psycopg://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
     assert normalize_database_url("sqlite:///data/agentpulse.db") == "sqlite:///data/agentpulse.db"
+
+    nested_db = tmp_path / "fresh_ci_dir" / "ci-smoke.db"
+    assert not nested_db.parent.exists()
+    url = ensure_sqlite_parent_dir(f"sqlite:///{nested_db.as_posix()}")
+    assert url == f"sqlite:///{nested_db.as_posix()}"
+    assert nested_db.parent.exists()
 
 
 def test_llm_decision_validation_and_fallback():
@@ -186,6 +192,59 @@ def test_llm_decision_validation_and_fallback():
     assert decision["action"] == "RETRY"
     assert decision["source"] == "policy-engine"
     assert "LLM fallback activated" in decision["reasoning"]
+
+
+def test_autopilot_auto_heals_and_respects_confidence_guardrail():
+    # Ensure Autopilot starts off, then turn it on with 85% safety threshold.
+    on = client.post("/api/autopilot", json={"enabled": True, "min_confidence": 0.85})
+    assert on.status_code == 200
+    assert on.json()["enabled"] is True
+
+    try:
+        # Submit a failing network_sync task: Autopilot should immediately diagnose and heal it.
+        res = client.post(
+            "/api/tasks/submit",
+            json={"task_type": "network_sync", "payload": {"succeed_after": 2}, "execution": "inline"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "SUCCESS"
+        assert body["autopilot"]["triggered"] is True
+        assert body["autopilot"]["auto_applied"] is True
+        assert body["autopilot"]["action"] == "RETRY"
+
+        # Raise confidence threshold to 99%: a 92%-confident diagnosis must pause for human review.
+        strict = client.post("/api/autopilot", json={"enabled": True, "min_confidence": 0.99})
+        assert strict.status_code == 200
+        paused = client.post(
+            "/api/tasks/submit",
+            json={"task_type": "network_sync", "payload": {"succeed_after": 2}, "execution": "inline"},
+        ).json()
+        assert paused["status"] == "FAILED"
+        assert paused["autopilot"]["triggered"] is True
+        assert paused["autopilot"]["auto_applied"] is False
+    finally:
+        client.post("/api/autopilot", json={"enabled": False, "min_confidence": 0.85})
+
+
+def test_ai_ops_assistant_answers_in_plain_english():
+    res = client.post(
+        "/api/assistant/ask",
+        json={"question": "Summarize today's system health for my manager"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["answer"]
+    assert isinstance(data["highlights"], list)
+    assert data["source"] == "assistant-engine"
+
+    why = client.post("/api/assistant/ask", json={"question": "Why did jobs fail recently?"})
+    assert why.status_code == 200
+    assert why.json()["answer"]
+
+    ap = client.post("/api/assistant/ask", json={"question": "What has Autopilot fixed automatically?"})
+    assert ap.status_code == 200
+    assert "Autopilot" in ap.json()["answer"]
 
 
 def test_rejects_unknown_task_type():

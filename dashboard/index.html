@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="AgentPulse — explainable, self-healing task orchestration.">
-  <title>AgentPulse · Operations Console</title>
+  <meta name="description" content="AgentPulse — Autopilot self-healing AI DevOps control plane.">
+  <title>AgentPulse · AI Operations Console</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -30,9 +30,9 @@
   <main>
     <section class="hero">
       <div>
-        <div class="eyebrow">Autonomous recovery control plane</div>
-        <h1>Failures happen.<br><em>Recovery should be intelligent.</em></h1>
-        <p>Submit distributed jobs, inspect failures, and let an explainable AI agent choose the safest recovery path.</p>
+        <div class="eyebrow">AI + DevOps Autopilot Control Plane</div>
+        <h1>Failures happen.<br><em>AI should heal them.</em></h1>
+        <p>Run real-world background jobs, let Autopilot fix failures automatically, and ask the built-in AI Ops Assistant anything in plain English.</p>
       </div>
       <div class="hero-orbit" aria-hidden="true">
         <div class="orbit orbit-a"></div>
@@ -42,55 +42,109 @@
       </div>
     </section>
 
+    <section class="guide-strip" aria-label="How to use AgentPulse">
+      <div class="guide-step">
+        <span class="step-num">1</span>
+        <div>
+          <strong>Pick a business scenario</strong>
+          <p>Click a preset card below or launch all 4 scenarios at once. No coding required.</p>
+        </div>
+      </div>
+      <div class="guide-step">
+        <span class="step-num">2</span>
+        <div>
+          <strong>Turn on Autopilot or diagnose</strong>
+          <p>Flip <em>Autopilot Mode ON</em> for hands-free healing, or click <em>Diagnose all failures</em> to inspect first.</p>
+        </div>
+      </div>
+      <div class="guide-step">
+        <span class="step-num">3</span>
+        <div>
+          <strong>Ask the AI Ops Assistant</strong>
+          <p>Ask plain-English questions below to get instant manager summaries and root-cause answers.</p>
+        </div>
+      </div>
+    </section>
+
     <section class="stats-grid" aria-label="System metrics">
       <article class="metric">
-        <div class="metric-label">Total executions</div>
+        <div class="metric-label">Total jobs run</div>
         <strong id="totalMetric">0</strong>
-        <span class="metric-note">All recorded jobs</span>
+        <span class="metric-note">All recorded tasks</span>
       </article>
       <article class="metric accent">
         <div class="metric-label">Success rate</div>
         <strong><span id="successMetric">0</span><small>%</small></strong>
-        <span class="metric-note">First pass + recovered</span>
+        <span class="metric-note">First pass + AI-recovered</span>
       </article>
       <article class="metric">
-        <div class="metric-label">Open failures</div>
+        <div class="metric-label">Needs attention</div>
         <strong id="failureMetric">0</strong>
-        <span class="metric-note">Awaiting diagnosis</span>
+        <span class="metric-note">Open failed jobs</span>
       </article>
       <article class="metric">
-        <div class="metric-label">Agent confidence</div>
-        <strong><span id="confidenceMetric">0</span><small>%</small></strong>
-        <span class="metric-note">Average decision score</span>
+        <div class="metric-label">Autopilot fixes</div>
+        <strong id="autoMetric">0</strong>
+        <span class="metric-note">Hands-free AI recoveries · <span id="confidenceMetric">0</span>% avg conf</span>
       </article>
     </section>
 
     <section class="workspace">
       <div class="panel launch-panel">
         <div class="panel-heading">
-          <div><span class="kicker">Task launcher</span><h2>Trigger a workload</h2></div>
-          <span class="shortcut">Safe catalog</span>
+          <div><span class="kicker">Step 1 · No-code launcher</span><h2>Try a real-world scenario</h2></div>
+          <span class="shortcut">Safe sandbox</span>
         </div>
         <form id="taskForm">
-          <label for="taskType">Workload type</label>
-          <select id="taskType" name="taskType"></select>
-          <p id="taskDescription" class="field-help"></p>
-          <label for="payload">Input payload <span>JSON</span></label>
-          <textarea id="payload" name="payload" spellcheck="false"></textarea>
+          <div class="scenario-grid" id="scenarioGrid" role="radiogroup" aria-label="Real-world job scenarios"></div>
+          <select id="taskType" name="taskType" class="sr-only" aria-label="Workload type"></select>
+          <div class="scenario-explain">
+            <strong id="scenarioTitle">Select a scenario</strong>
+            <p id="taskDescription" class="field-help"></p>
+            <span id="scenarioOutcome" class="scenario-outcome"></span>
+          </div>
+          <details class="advanced-box">
+            <summary>Advanced: Edit raw JSON input (optional)</summary>
+            <label for="payload">Input payload <span>JSON</span></label>
+            <textarea id="payload" name="payload" spellcheck="false"></textarea>
+          </details>
           <div class="form-actions">
             <button class="button primary" type="submit" id="submitButton">
-              <span>Run task</span><b>→</b>
+              <span>Run selected scenario</span><b>→</b>
             </button>
-            <button class="button ghost" type="button" id="demoButton">Launch incident demo</button>
+            <button class="button ghost" type="button" id="demoButton">Launch all 4 failure demos</button>
           </div>
         </form>
       </div>
 
       <div class="panel agent-panel">
         <div class="panel-heading">
-          <div><span class="kicker">Recovery agent</span><h2>Decision engine</h2></div>
+          <div><span class="kicker">Step 2 · Autonomous AI</span><h2>Recovery engine</h2></div>
           <button class="icon-button" id="refreshButton" aria-label="Refresh dashboard">↻</button>
         </div>
+
+        <div class="autopilot-card" id="autopilotCard">
+          <div class="autopilot-top">
+            <div>
+              <strong id="autopilotLabel">Autopilot Mode: OFF</strong>
+              <p id="autopilotHelp">Turn ON to auto-diagnose &amp; heal failures hands-free.</p>
+            </div>
+            <label class="switch" aria-label="Toggle Autopilot Mode">
+              <input type="checkbox" id="autopilotToggle">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="autopilot-threshold">
+            <span>Safety threshold</span>
+            <select id="autopilotConfidence" aria-label="Minimum AI confidence for auto-healing">
+              <option value="0.75">75% confident</option>
+              <option value="0.85" selected>85% confident (Recommended)</option>
+              <option value="0.90">90% confident</option>
+              <option value="0.95">95% confident (Strict)</option>
+            </select>
+          </div>
+        </div>
+
         <div class="agent-visual">
           <div class="pulse-ring"><div class="pulse-core">AP</div></div>
           <div>
@@ -98,25 +152,65 @@
             <p id="agentDetail">No unresolved failures detected.</p>
           </div>
         </div>
-        <button class="button agent-button" id="agentButton">
-          <span>Diagnose all failures</span><b>⌁</b>
-        </button>
-        <div class="action-key">
-          <span>RETRY</span><span>FIX</span><span>REASSIGN</span><span>ESCALATE</span><span>DLQ</span>
+        <div class="agent-actions">
+          <button class="button agent-button" id="agentButton">
+            <span>Diagnose all failures</span><b>⌁</b>
+          </button>
+          <button class="button agent-secondary" id="recoverAllButton" type="button">
+            <span>Fix all failures with AI</span><b>✓</b>
+          </button>
         </div>
+        <div class="action-key" aria-label="Recovery actions explained">
+          <span title="Wait and try again automatically">RETRY · Auto-retry</span>
+          <span title="Repair invalid input data then retry">FIX · Repair data</span>
+          <span title="Move heavy work to a high-memory server">REASSIGN · Bigger server</span>
+          <span title="Stop automation and notify a human">ESCALATE · Alert team</span>
+          <span title="Quarantine permanently broken files">DLQ · Quarantine</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel assistant-panel" aria-label="Ask AgentPulse AI">
+      <div class="panel-heading">
+        <div>
+          <span class="kicker">Step 3 · Plain-English Ops Copilot</span>
+          <h2>Ask AgentPulse AI</h2>
+        </div>
+        <span class="shortcut" id="assistantSource">Live system data</span>
+      </div>
+      <div class="prompt-chips" id="promptChips">
+        <button type="button" class="chip" data-question="Summarize today's system health for my manager">Summarize health for my manager</button>
+        <button type="button" class="chip" data-question="Why did jobs fail recently?">Why did jobs fail recently?</button>
+        <button type="button" class="chip" data-question="Which job fails the most often?">Which job fails most often?</button>
+        <button type="button" class="chip" data-question="What has Autopilot fixed automatically?">What did Autopilot fix automatically?</button>
+      </div>
+      <form class="assistant-form" id="assistantForm">
+        <input
+          type="text"
+          id="assistantInput"
+          placeholder="Ask anything in plain English, e.g. 'Is everything healthy right now?'"
+          maxlength="500"
+          required
+        >
+        <button class="button primary assistant-submit" type="submit" id="assistantSubmit">
+          <span>Ask AI</span><b>→</b>
+        </button>
+      </form>
+      <div class="assistant-reply" id="assistantReply">
+        <p class="assistant-placeholder">Click any question above or type your own to get a plain-English report based on live tasks and AI decisions.</p>
       </div>
     </section>
 
     <section class="activity-section">
       <div class="section-heading">
-        <div><span class="kicker">Live operations</span><h2>Execution timeline</h2></div>
+        <div><span class="kicker">Live operations</span><h2>Activity &amp; AI explanations</h2></div>
         <div class="tabs" role="tablist">
-          <button class="tab active" data-view="tasks">Tasks</button>
-          <button class="tab" data-view="decisions">Agent decisions</button>
+          <button class="tab active" data-view="tasks">Jobs (<span id="taskCount">0</span>)</button>
+          <button class="tab" data-view="decisions">AI decisions (<span id="decisionCount">0</span>)</button>
         </div>
       </div>
       <div class="activity-list" id="activityList">
-        <div class="empty-state"><div class="empty-icon">⌁</div><strong>No activity yet</strong><p>Run a task to start the operations timeline.</p></div>
+        <div class="empty-state"><div class="empty-icon">⌁</div><strong>No activity yet</strong><p>Click "Launch all 4 failure demos" above to see AgentPulse in action.</p></div>
       </div>
     </section>
   </main>
@@ -125,4 +219,3 @@
   <script src="/assets/app.js" defer></script>
 </body>
 </html>
-

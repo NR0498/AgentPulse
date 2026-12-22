@@ -85,6 +85,7 @@ class AgentDecision(Base):
     postmortem: Mapped[str] = mapped_column(Text)
     confidence: Mapped[float] = mapped_column(Float)
     source: Mapped[str] = mapped_column(String(32), default="heuristic")
+    mode: Mapped[str] = mapped_column(String(24), default="manual")
     published: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     task: Mapped[TaskLog] = relationship(back_populates="decisions")
@@ -99,9 +100,18 @@ class AgentDecision(Base):
             "postmortem": self.postmortem,
             "confidence": self.confidence,
             "source": self.source,
+            "mode": self.mode,
             "published": self.published,
             "created_at": self.created_at.isoformat(),
         }
+
+
+class SystemConfig(Base):
+    __tablename__ = "system_config"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
@@ -133,6 +143,12 @@ def _ensure_schema_columns() -> None:
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE agent_decisions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"))
         logger.info("Added missing 'attempt' column to agent_decisions table")
+    if "mode" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE agent_decisions ADD COLUMN mode VARCHAR(24) NOT NULL DEFAULT 'manual'")
+            )
+        logger.info("Added missing 'mode' column to agent_decisions table")
 
 
 def ensure_initialized() -> None:
@@ -229,7 +245,12 @@ def get_decision_for_attempt(task_id: str, attempt: int) -> dict[str, Any] | Non
         return record.to_dict() if record else None
 
 
-def save_decision(task_id: str, decision: dict[str, Any], attempt: int = 1) -> dict[str, Any]:
+def save_decision(
+    task_id: str,
+    decision: dict[str, Any],
+    attempt: int = 1,
+    mode: str = "manual",
+) -> dict[str, Any]:
     record = AgentDecision(
         id=str(uuid.uuid4()),
         task_id=task_id,
@@ -239,12 +260,49 @@ def save_decision(task_id: str, decision: dict[str, Any], attempt: int = 1) -> d
         postmortem=decision["postmortem"],
         confidence=float(decision["confidence"]),
         source=decision.get("source", "heuristic"),
+        mode=mode,
         published=bool(decision.get("published", False)),
     )
     with _session() as session:
         session.add(record)
         session.commit()
         return record.to_dict()
+
+
+def get_autopilot_config() -> dict[str, Any]:
+    default_cfg = {
+        "enabled": settings.autopilot_enabled,
+        "min_confidence": settings.autopilot_min_confidence,
+    }
+    with _session() as session:
+        row = session.get(SystemConfig, "autopilot")
+        if not row:
+            return default_cfg
+        saved = json.loads(row.value_json or "{}")
+        return {
+            "enabled": bool(saved.get("enabled", default_cfg["enabled"])),
+            "min_confidence": float(saved.get("min_confidence", default_cfg["min_confidence"])),
+        }
+
+
+def set_autopilot_config(enabled: bool, min_confidence: float | None = None) -> dict[str, Any]:
+    current = get_autopilot_config()
+    updated = {
+        "enabled": bool(enabled),
+        "min_confidence": round(
+            max(0.5, min(0.99, float(min_confidence if min_confidence is not None else current["min_confidence"]))),
+            2,
+        ),
+    }
+    with _session() as session:
+        row = session.get(SystemConfig, "autopilot")
+        if row:
+            row.value_json = json.dumps(updated)
+            row.updated_at = utcnow()
+        else:
+            session.add(SystemConfig(key="autopilot", value_json=json.dumps(updated)))
+        session.commit()
+    return updated
 
 
 def mark_decision_published(decision_id: str) -> None:
@@ -268,6 +326,12 @@ def dashboard_stats() -> dict[str, Any]:
             session.execute(select(TaskLog.status, func.count()).group_by(TaskLog.status)).all()
         )
         decisions = session.scalar(select(func.count()).select_from(AgentDecision)) or 0
+        auto_decisions = (
+            session.scalar(
+                select(func.count()).select_from(AgentDecision).where(AgentDecision.mode == "autonomous")
+            )
+            or 0
+        )
         avg_confidence = session.scalar(select(func.avg(AgentDecision.confidence))) or 0
         action_rows = session.execute(
             select(AgentDecision.action, func.count()).group_by(AgentDecision.action)
@@ -285,6 +349,7 @@ def dashboard_stats() -> dict[str, Any]:
             "dead_lettered": dead_lettered,
             "resolved": resolved,
             "decisions": decisions,
+            "autonomous_decisions": auto_decisions,
             "success_rate": round((by_status.get("SUCCESS", 0) / total * 100), 1) if total else 0,
             "avg_confidence": round(float(avg_confidence) * 100, 1),
             "actions": {name: count for name, count in action_rows},
