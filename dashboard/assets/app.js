@@ -425,6 +425,19 @@ function openAiModal() {
 
 function closeAiModal() { $("#aiModal").hidden = true; }
 
+async function loadExternalScript(src, attrs = {}) {
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.async = true;
+    script.crossOrigin = "anonymous";
+    Object.entries(attrs).forEach(([k, v]) => script.setAttribute(k, v));
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = resolve;
+    document.head.appendChild(script);
+  });
+}
+
 async function initClerk() {
   try {
     state.auth = await fetch("/api/auth/config").then((r) => r.json());
@@ -433,20 +446,21 @@ async function initClerk() {
   }
   if (!state.auth.clerk_enabled || !state.auth.frontend_api) return;
 
-  await new Promise((resolve) => {
-    const script = document.createElement("script");
-    script.async = true;
-    script.crossOrigin = "anonymous";
-    script.setAttribute("data-clerk-publishable-key", state.auth.publishable_key);
-    script.src = `https://${state.auth.frontend_api}/npm/@clerk/clerk-js@latest/dist/clerk.browser.js`;
-    script.onload = resolve;
-    script.onerror = resolve;
-    document.head.appendChild(script);
-  });
+  const base = `https://${state.auth.frontend_api}/npm`;
+  // Clerk Core 3 requires @clerk/ui@1 + @clerk/clerk-js@6 (note: @latest resolves to deprecated v4).
+  await Promise.all([
+    loadExternalScript(`${base}/@clerk/ui@1/dist/ui.browser.js`),
+    loadExternalScript(`${base}/@clerk/clerk-js@6/dist/clerk.browser.js`, {
+      "data-clerk-publishable-key": state.auth.publishable_key,
+    }),
+  ]);
 
   if (!window.Clerk) return;
   try {
-    await window.Clerk.load();
+    const loadOpts = window.__internal_ClerkUICtor
+      ? { ui: { ClerkUI: window.__internal_ClerkUICtor } }
+      : {};
+    await window.Clerk.load(loadOpts);
     state.clerkInstance = window.Clerk;
     state.clerkUser = window.Clerk.user;
     renderClerkControls();

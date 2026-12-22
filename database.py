@@ -23,6 +23,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import NullPool, StaticPool
 
@@ -167,7 +168,13 @@ _initialized = False
 def init() -> None:
     global _initialized
     with _init_lock:
-        Base.metadata.create_all(engine)
+        try:
+            Base.metadata.create_all(engine)
+        except IntegrityError as exc:
+            # Handle concurrent serverless cold starts racing on CREATE TABLE IF NOT EXISTS in Postgres.
+            if "pg_type_typname_nsp_index" not in str(exc) and "already exists" not in str(exc):
+                raise
+            logger.info("Concurrent table initialization detected; continuing")
         _ensure_schema_columns()
         _initialized = True
 
