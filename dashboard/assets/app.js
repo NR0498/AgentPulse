@@ -490,11 +490,12 @@ function handleSignInClick() {
   $("#clerkModal").hidden = false;
 }
 
-async function load() {
+async function load({ silent = false } = {}) {
   if (state.auth.clerk_enabled && state.auth.require_auth && !state.clerkUser) {
     renderClerkControls();
     return;
   }
+  const dot = document.querySelector(".live-dot");
   try {
     const [health, catalog, providersData, stats, tasks, decisions, autopilot, monitors, alerts] = await Promise.all([
       api("/api/health"),
@@ -507,6 +508,7 @@ async function load() {
       api("/api/monitors"),
       api("/api/alerts/config"),
     ]);
+    if (dot) dot.classList.remove("offline");
     state.catalog = catalog;
     state.providers = providersData.providers || [];
     state.serverAiLabel = health.ai_mode || "free-built-in";
@@ -549,7 +551,14 @@ async function load() {
     renderMonitors();
     renderActivity();
   } catch (error) {
-    toast(error.message, true);
+    if (dot) dot.classList.add("offline");
+    $("#systemMode").textContent = "Offline · Reconnecting...";
+    if (!silent) {
+      const msg = error.message === "Failed to fetch"
+        ? "Cannot reach server — check your connection or restart the server."
+        : error.message;
+      toast(msg, true);
+    }
   }
 }
 
@@ -972,4 +981,6 @@ $("#clerkModal").addEventListener("click", (e) => { if (e.target.id === "clerkMo
 renderWebhookSnippet();
 updateTopbarButtons();
 initClerk().then(() => load());
-setInterval(load, 15000);
+setInterval(() => {
+  if (!document.hidden) load({ silent: true });
+}, 15000);

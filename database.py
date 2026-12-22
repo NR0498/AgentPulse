@@ -150,9 +150,13 @@ if _db_url.startswith("sqlite"):
     engine_kwargs["connect_args"] = {"check_same_thread": False}
     if _db_url == "sqlite:///:memory:":
         engine_kwargs["poolclass"] = StaticPool
-elif settings.is_vercel and _db_url.startswith("postgresql"):
-    # Avoid exhausting free-tier Postgres connection pools in serverless functions.
-    engine_kwargs["poolclass"] = NullPool
+elif _db_url.startswith("postgresql"):
+    if _db_url.startswith("postgresql+psycopg"):
+        # Disable server-side prepared statements for Supavisor / PgBouncer transaction poolers.
+        engine_kwargs["connect_args"] = {"prepare_threshold": None}
+    if settings.is_vercel:
+        # Avoid exhausting free-tier Postgres connection pools in serverless functions.
+        engine_kwargs["poolclass"] = NullPool
 engine = create_engine(_db_url, **engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 

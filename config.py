@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
@@ -19,12 +20,21 @@ def _csv(name: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
+_STRIP_DB_PARAMS = {"supa", "pgbouncer", "connection_limit"}
+
+
 def normalize_database_url(database_url: str) -> str:
     url = database_url.strip()
     if url.startswith("postgres://"):
-        return url.replace("postgres://", "postgresql+psycopg://", 1)
-    if url.startswith("postgresql://"):
-        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+        url = url.replace("postgres://", "postgresql+psycopg://", 1)
+    elif url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+psycopg://", 1)
+    if url.startswith("postgresql+psycopg://"):
+        parts = urlsplit(url)
+        filtered_query = [
+            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in _STRIP_DB_PARAMS
+        ]
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(filtered_query), parts.fragment))
     return url
 
 
@@ -125,7 +135,14 @@ class Settings:
     api_key: str = field(default_factory=lambda: os.getenv("API_KEY", ""))
     public_demo: bool = field(default_factory=lambda: _bool("PUBLIC_DEMO", True))
     cors_origins_raw: tuple[str, ...] = field(default_factory=lambda: _csv("CORS_ORIGINS"))
-    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""))
+    database_url: str = field(
+        default_factory=lambda: (
+            os.getenv("DATABASE_URL", "").strip()
+            or os.getenv("POSTGRES_URL", "").strip()
+            or os.getenv("POSTGRES_URL_NON_POOLING", "").strip()
+            or os.getenv("POSTGRES_PRISMA_URL", "").strip()
+        )
+    )
     skip_auto_init: bool = field(default_factory=lambda: _bool("SKIP_AUTO_INIT", False))
     redis_url: str = field(default_factory=lambda: os.getenv("REDIS_URL", "redis://localhost:6379/0"))
     redis_configured: bool = field(default_factory=lambda: bool(os.getenv("REDIS_URL", "").strip()))
@@ -144,7 +161,12 @@ class Settings:
     anthropic_api_key: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", "").strip())
     anthropic_model: str = field(default_factory=lambda: os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-20250514"))
     github_token: str = field(default_factory=lambda: os.getenv("GITHUB_TOKEN", "").strip())
-    clerk_publishable_key: str = field(default_factory=lambda: os.getenv("CLERK_PUBLISHABLE_KEY", "").strip())
+    clerk_publishable_key: str = field(
+        default_factory=lambda: (
+            os.getenv("CLERK_PUBLISHABLE_KEY", "").strip()
+            or os.getenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "").strip()
+        )
+    )
     clerk_secret_key: str = field(default_factory=lambda: os.getenv("CLERK_SECRET_KEY", "").strip())
     clerk_jwks_url: str = field(default_factory=lambda: os.getenv("CLERK_JWKS_URL", "").strip())
     require_auth: bool = field(default_factory=lambda: _bool("REQUIRE_AUTH", False))

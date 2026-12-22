@@ -33,6 +33,7 @@ body {
 .system-status, .docs-link { font-family: "DM Mono", monospace; text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
 .system-status { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .live-dot { width: 8px; height: 8px; background: #65be43; border-radius: 50%; box-shadow: 0 0 0 5px rgba(101,190,67,.13); }
+.live-dot.offline { background: var(--orange); box-shadow: 0 0 0 5px rgba(237,139,58,.18); }
 .topbar-actions { justify-self: end; display: flex; align-items: center; gap: 14px; }
 .key-button { font-family: "DM Mono", monospace; text-transform: uppercase; font-size: 11px; letter-spacing: .06em; background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 6px 11px; cursor: pointer; }
 .key-button.active { color: var(--green); border-color: var(--green); background: rgba(30,122,81,.08); }

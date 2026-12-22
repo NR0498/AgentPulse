@@ -502,9 +502,27 @@ def test_normalize_database_url(tmp_path):
     assert normalize_database_url("postgresql://u:p@host/db?sslmode=require") == (
         "postgresql+psycopg://u:p@host/db?sslmode=require"
     )
+    supabase_url = (
+        "postgres://u:p@aws-0-us-east-1.pooler.supabase.com:6543/postgres"
+        "?sslmode=require&supa=base-pooler.x&pgbouncer=true&connection_limit=1"
+    )
+    assert normalize_database_url(supabase_url) == (
+        "postgresql+psycopg://u:p@aws-0-us-east-1.pooler.supabase.com:6543/postgres?sslmode=require"
+    )
     nested_db = tmp_path / "fresh_ci_dir" / "ci-smoke.db"
     assert ensure_sqlite_parent_dir(f"sqlite:///{nested_db.as_posix()}") == f"sqlite:///{nested_db.as_posix()}"
     assert nested_db.parent.exists()
+
+
+def test_vercel_marketplace_env_fallbacks(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("POSTGRES_URL", "postgres://u:p@db.supabase.co:6543/postgres?sslmode=require&pgbouncer=true")
+    monkeypatch.delenv("CLERK_PUBLISHABLE_KEY", raising=False)
+    monkeypatch.setenv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_test_example")
+
+    resolved = Settings()
+    assert resolved.resolved_database_url == "postgresql+psycopg://u:p@db.supabase.co:6543/postgres?sslmode=require"
+    assert resolved.clerk_publishable_key == "pk_test_example"
 
 
 def test_llm_decision_validation_and_fallback():
