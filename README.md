@@ -1,151 +1,74 @@
 # AgentPulse
 
-> An AI-powered, self-healing DevOps control plane. When a background job fails, AgentPulse diagnoses *why* it broke in plain English, chooses the safest fix from 5 bounded actions, optionally heals it hands-free in **Autopilot Mode**, and answers plain-English operations questions through its built-in **Ask AgentPulse AI** assistant.
+> A simple, self-healing **AI + DevOps control plane** anyone can use. Monitor live websites and GitHub Actions every 15 minutes, connect any running backend with a **1-line webhook**, get **Slack & Discord alerts**, sign in with **Clerk** for private workspaces, and plug in **any AI model** (including free Gemini, Groq, OpenRouter, OpenAI, Anthropic, local Ollama, or the 100% free Built-in Engine with zero API key).
 
-## In Simple Words
+## What's Inside (3 Clean Tabs)
 
-Modern apps run hundreds of background tasks every minute—syncing store inventory, checking customer lists, exporting monthly PDFs, processing payments, and cleaning backups. When one fails at 3:00 AM, software usually either retries blindly until it crashes or wakes up an engineer with cryptic logs.
+1. **Live Apps & Connect**
+   - **Website / API & GitHub Actions Monitors** — watch real live URLs and `owner/repo` workflows (checked automatically every 15 minutes via Vercel Schedules in production).
+   - **Connect Any Live App (1-Line Webhook Wizard)** — copy-paste snippets for JavaScript/Next.js, Python, cURL, or Zapier/Make pointing to `POST /api/webhooks/incident`, with optional `retry_url` auto-retry callback and a **Send test live app incident** button.
+   - **Slack & Discord Alerts** — paste a Slack Incoming Webhook or Discord Webhook URL to get plain-English Block Kit / Embed alerts on failures, human escalations, quarantines, or Autopilot auto-heals.
+2. **Demo & Autopilot**
+   - **Run 10-Second Interactive Demo** — launches 4 real-world failures (timeout, missing email, out-of-memory PDF, corrupted backup) and runs AI diagnosis automatically.
+   - **Autopilot Mode** — ON/OFF toggle + confidence safety slider (`75%`–`95%`) for hands-free self-healing.
+3. **Ask AI & History**
+   - **Ask AgentPulse AI** — plain-English Ops Copilot over live monitors, jobs, and AI decisions.
+   - **Jobs & AI Decisions Timeline** — friendly statuses, visible postmortems, `AUTOPILOT` / `MANUAL` badges, and **Fix with AI →** buttons (plus a 1-click **Reset Demo** button).
 
-**AgentPulse acts like a calm AI operations manager:**
-1. **Watches for failures** across inline or distributed Celery workers.
-2. **Explains what broke** with a confidence score, plain-English reasoning, and a written postmortem.
-3. **Heals safely** using only 5 allow-listed actions (`RETRY`, `RETRY_WITH_FIX`, `REASSIGN`, `ESCALATE`, `DEAD_LETTER`)—either on click or hands-free in **Autopilot Mode** (guarded by a configurable confidence threshold).
-4. **Answers questions in plain English** via the **Ask AgentPulse AI** Ops Copilot so both engineers and non-technical managers can understand system health instantly.
+## Any AI Model + Multi-User BYOK (Free Tiers Included)
 
-## Key Features (AI + DevOps)
+Click **AI Model** in the top bar to switch providers — keys stay **only inside each user's browser `sessionStorage`** and are never saved on the server:
+- **Built-in Free Engine** (`policy`) — zero API key, 100% free.
+- **Groq** (`groq`) — free tier (`llama-3.3-70b-versatile`).
+- **Google Gemini** (`gemini`) — supports **both** Google AI Studio (`AIza...`) and Vertex AI Express Mode (`AQ...`) keys via `x-goog-api-key` header.
+- **OpenRouter** (`openrouter`) — free `:free` models available.
+- **OpenAI**, **Anthropic**, or any **Custom OpenAI-Compatible** endpoint (DeepSeek, Mistral, Together, local Ollama).
 
-- **Autopilot Self-Healing Mode** — Toggle ON to automatically diagnose and heal failures whenever AI confidence meets your safety threshold (e.g., `>= 85%`), with both immediate inline healing and a background watchdog loop for distributed workers.
-- **Ask AgentPulse AI (Plain-English Ops Copilot)** — Click a starter question or ask anything (*"Summarize today's system health for my manager"*, *"Why did jobs fail recently?"*, *"What did Autopilot fix automatically?"*) grounded in live jobs and AI decisions.
-- **No-Code Operations Console** — Built for both technical and non-technical users with one-click real-world scenario cards, plain-English statuses, visible AI postmortems, and an optional collapsible raw JSON editor.
-- **Explainable Recovery Agent + Safe Fallback** — Uses Anthropic Claude for diagnosis and chat, with an automatic deterministic Policy Engine & local Assistant Engine fallback if no API key is configured or the LLM is unavailable.
-- **Real Multi-Queue Distributed Execution** — Dispatches normal retries to Celery's `default` queue and resource-heavy `REASSIGN` recoveries to the `high-memory` queue via Redis.
-- **Event-Driven Audit Trail** — Persists tasks, attempts, manual vs. autonomous decisions, and system config in SQLite or PostgreSQL, and publishes decision events to AWS SQS / LocalStack.
-- **Production-Ready CI/CD & Containers** — Includes `Dockerfile`, full-stack `docker-compose.yml`, and GitHub Actions CI (`ruff`, `pytest`, Redis smoke test, Docker build).
+## Clerk Sign-In (Private Per-User Workspaces)
 
-## Real-World Example Walkthrough
+AgentPulse includes built-in RS256 JWKS verification in `auth.py` (no heavy SDK required) and isolates tasks, monitors, autopilot rules, and alert webhooks per signed-in user:
+1. Create a free app at [dashboard.clerk.com](https://dashboard.clerk.com).
+2. Add `CLERK_PUBLISHABLE_KEY` (`pk_test_...` or `pk_live_...`) and optionally `CLERK_SECRET_KEY` to `.env` or Vercel Environment Variables.
+3. Set `REQUIRE_AUTH=true` to require sign-in before accessing the dashboard (leave `false` to allow guest Demo Mode alongside Clerk Sign-In).
 
-Imagine an e-commerce company running overnight automation:
-
-| Real-World Job | What Goes Wrong | What AgentPulse Does | Final State |
-|---|---|---|---|
-| **Sync Store Inventory** (`network_sync`) | Supplier API times out for 10 seconds | Chooses **Auto-Retry (`RETRY`)** at 92% confidence | **Healthy** (recovered automatically) |
-| **Check Customer List** (`data_validation`) | Imported row is missing an email address | Chooses **Repair & Retry (`RETRY_WITH_FIX`)** at 96% confidence | **Healthy** (repaired & re-validated) |
-| **Monthly PDF Export** (`report_generation`) | 75,000 rows exceed standard worker RAM | Chooses **Move to Bigger Server (`REASSIGN`)** to `high-memory` queue | **Healthy** (completed on high-memory worker) |
-| **Payment Webhook** (`flaky_api`) | Gateway returns `503`; keeps failing 3+ times | Retries twice, then chooses **Alert Human (`ESCALATE`)** | **Sent to Human** (pauses safely) |
-| **Corrupted Backup** (`clean_dataset`) | File checksum is permanently damaged | Chooses **Safely Quarantine (`DEAD_LETTER`)** at 97% confidence | **Quarantined** (stops wasted retries) |
-
-With **Autopilot Mode ON**, the team wakes up to 3 healed jobs, 1 quarantined bad file, and a plain-English summary ready in **Ask AgentPulse AI**.
-
-## Architecture
-
-```text
-Dashboard (No-Code UI + Autopilot + Ask AI) / API Client
-        |
-        v
-FastAPI Control Plane ------> SQLite (local) / PostgreSQL (production)
-        |                             ^
-        +---- Inline / Autopilot      |
-        |                             |
-        +---- Redis Broker ----> Celery Workers (default + high-memory queues)
-                                      |
-                                      v
-                           AI Recovery & Ops Copilot
-                         /                           \
-               Anthropic Claude           Policy & Assistant Engine
-                         \                           /
-                          +----> AWS SQS / LocalStack Events
-```
-
-## Tech Stack
-
-| Layer | Technology | Plain-English Role |
-|---|---|---|
-| **API** | FastAPI, Pydantic | Control plane routes, validation, auth, rate limiting |
-| **Workers & Queues** | Celery, Redis | Background execution (`default` and `high-memory` queues) |
-| **Database** | SQLAlchemy + SQLite / PostgreSQL | Permanent ledger of tasks, decisions, and Autopilot config |
-| **AI Brain** | Anthropic Claude + Policy/Assistant Fallback | Failure diagnosis, postmortems, and plain-English Ops Copilot |
-| **Events** | AWS SQS / LocalStack | Broadcasts AI recovery decisions to external tools |
-| **Dashboard** | Semantic HTML, CSS, vanilla JS | Zero-build no-code console for engineers and non-tech users |
-| **DevOps & CI** | Docker, Docker Compose, GitHub Actions, Vercel | Automated linting/testing, containers, and instant web hosting |
-
-## Quick Start — Zero Infrastructure
-
-Requires Python 3.11+.
+## Quick Start (Local)
 
 ```bash
 python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
-source .venv/bin/activate
-
+.venv\Scripts\activate      # Windows (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements-dev.txt
 uvicorn main:app --reload --port 8000
 ```
 
-Open <http://localhost:8000>:
-1. Click **Launch all 4 failure demos** (or flip **Autopilot Mode ON** first to watch them self-heal automatically!).
-2. Click **Diagnose all failures** to inspect AI reasoning and postmortems.
-3. Click a question chip in **Ask AgentPulse AI** for a plain-English summary.
-
-Run tests and linter:
+Open <http://localhost:8000>. Run checks anytime:
 
 ```bash
 ruff check .
 pytest -v
-```
-
-Run the terminal demo:
-
-```bash
 python demo.py
 ```
 
-## Full Distributed Local Mode (Docker)
+## Free Cloud Deployment on Vercel (5 Minutes)
 
-1. Copy the environment template:
+`vercel.json` is pre-configured with `rewrites`, `includeFiles: "dashboard/**"`, `.vercelignore`, `.python-version` (`3.12`), `NullPool` PostgreSQL pooling, and a Hobby-compatible **15-minute schedule** (`*/15 * * * *`) calling `/api/cron/check-monitors`.
 
-   ```bash
-   cp .env.example .env
-   ```
+1. Create a free PostgreSQL database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and copy its `postgresql://...` URL.
+2. Push this repo to GitHub and import it at [vercel.com/new](https://vercel.com/new).
+3. Configure these Environment Variables in Vercel:
 
-2. Start Redis and LocalStack (or add `--profile app` to also run containerized API + `default` and `high-memory` Celery workers):
+| Variable | Required? | Purpose |
+|---|---|---|
+| `APP_ENV` | Yes | Set to `production` |
+| `PUBLIC_DEMO` | Yes | `true` for open public demo, `false` for private team |
+| `DATABASE_URL` | Strongly recommended | Free Neon/Supabase `postgresql://` URL |
+| `CRON_SECRET` | Recommended | Random 16–32 char secret for `/api/cron/check-monitors` |
+| `CLERK_PUBLISHABLE_KEY` | Optional | Enables Clerk Sign-In & per-user private workspaces |
+| `REQUIRE_AUTH` | Optional | `true` to gate dashboard behind Clerk Sign-In |
+| `SLACK_WEBHOOK_URL` / `DISCORD_WEBHOOK_URL` | Optional | Default server alert channel |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | Optional | Default server AI model (otherwise Built-in Free Engine + BYOK) |
+| `GITHUB_TOKEN` | Optional | Higher GitHub API rate limits for Actions monitoring |
 
-   ```bash
-   # Infrastructure only
-   docker compose up -d
-
-   # Or the entire containerized stack
-   docker compose --profile app up -d --build
-   ```
-
-3. If running Python locally against Docker Redis/LocalStack:
-
-   ```bash
-   celery -A workers.celery_app worker -Q default,high-memory --loglevel=info
-   uvicorn main:app --reload --port 8000
-   ```
-
-Set `ANTHROPIC_API_KEY` in `.env` to use Claude AI. Without it, the built-in Policy Engine and Assistant Engine handle all diagnoses and questions seamlessly.
-
-## Deployment
-
-### Fastest Public Demo (Vercel + Neon/Supabase)
-1. Import this repository into Vercel.
-2. Add environment variables:
-   - `APP_ENV=production`
-   - `PUBLIC_DEMO=true`
-   - `DATABASE_URL=<Neon/Supabase postgresql:// URL>` *(automatically normalized to `postgresql+psycopg://`)*
-   - `ANTHROPIC_API_KEY=<optional>`
-3. Deploy. Anyone can open the URL on desktop or mobile with zero setup.
-
-### Full Always-On Production (Render / Railway / Fly.io + Docker)
-Deploy the included `Dockerfile` as 3 services sharing `DATABASE_URL` (PostgreSQL) and `REDIS_URL` (Upstash/managed Redis):
-- **Web API & Dashboard:** `uvicorn main:app --host 0.0.0.0 --port 8000`
-- **Standard Worker:** `celery -A workers.celery_app worker -Q default --loglevel=info`
-- **High-Memory Worker:** `celery -A workers.celery_app worker -Q high-memory --loglevel=info`
-
-For private teams, set `PUBLIC_DEMO=false`, `CORS_ORIGINS=https://your-domain.com`, and `API_KEY=<secret>` (users enter the key via the top-bar **API key** button in the dashboard).
+4. Click **Deploy**!
 
 ## API Reference
 
@@ -153,38 +76,18 @@ Interactive docs are available at `/api/docs`.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/api/health` | Runtime, database, Redis, SQS, and Autopilot status |
-| `GET` | `/api/catalog` | Safe workload catalog |
-| `GET` | `/api/autopilot` | Read Autopilot Mode status & confidence threshold |
-| `POST` | `/api/autopilot` | Toggle Autopilot ON/OFF and optionally heal open failures |
-| `POST` | `/api/assistant/ask` | Ask the plain-English AI Ops Assistant about live system state |
-| `POST` | `/api/tasks/submit` | Submit one task (auto-heals immediately if Autopilot is ON) |
-| `POST` | `/api/tasks/batch` | Submit up to 20 tasks |
-| `GET` | `/api/tasks` | List executions |
-| `GET` | `/api/failures` | List unresolved failures |
-| `POST` | `/api/agent/run` | Diagnose all undiagnosed failures (idempotent) |
-| `POST` | `/api/tasks/{id}/recover` | Diagnose (or reuse) and apply recovery |
-| `GET` | `/api/decisions` | Read the immutable AI decision audit trail |
-| `GET` | `/api/dashboard` | Aggregate metrics including autonomous AI fix counts |
-
-## Project Structure
-
-```text
-.github/workflows/ci.yml  GitHub Actions CI (Ruff, Pytest, Redis smoke, Docker build)
-Dockerfile                Production container image for API and Celery workers
-pyproject.toml            Pytest and Ruff configuration
-api/index.py              Vercel Python entrypoint
-dashboard/                No-code Operations Console (Autopilot + Ask AI + Scenario cards)
-agent.py                  Claude/policy diagnosis, Ops Assistant, and SQS publishing
-workers.py                Celery (default + high-memory queues) and inline execution
-task_catalog.py           Safe demo workload definitions
-database.py               Persistence models (TaskLog, AgentDecision, SystemConfig)
-main.py                   FastAPI routes, Autopilot watchdog, and dashboard serving
-demo.py                   End-to-end terminal demo
-tests/                    API, Autopilot, Assistant, auth, and URL tests
-docker-compose.yml        Redis, LocalStack, and optional full containerized stack
-vercel.json               Serverless deployment configuration
-```
+| `GET` | `/api/health` | Runtime, DB, Clerk, AI provider, and monitor summary |
+| `GET` | `/api/auth/config` | Public Clerk publishable key & auth mode (never exposes secret key) |
+| `GET` / `POST` | `/api/ai/providers` · `/api/ai/test` | List & test any BYOK AI provider |
+| `GET` / `POST` / `DELETE` | `/api/monitors` · `/api/monitors/{id}` | Manage live website & GitHub Actions monitors |
+| `POST` | `/api/monitors/{id}/check` · `/api/monitors/check-all` | Run live checks with AI diagnosis |
+| `POST` | `/api/webhooks/incident` | **1-line webhook** for any live app (optional `retry_url`) |
+| `GET` / `POST` | `/api/alerts/config` · `/api/alerts/test` | Configure & test Slack / Discord / custom alerts |
+| `GET` / `POST` | `/api/autopilot` | Read or toggle Autopilot Mode & safety threshold |
+| `POST` | `/api/assistant/ask` | Plain-English Ops Copilot over live workspace data |
+| `POST` | `/api/demo/reset` | Clear jobs & AI decisions for current workspace |
+| `POST` | `/api/cron/check-monitors` | Protected 15-minute scheduled monitor runner |
+| `POST` / `GET` | `/api/tasks/*` · `/api/agent/run` · `/api/decisions` | Task execution, recovery, and audit trail |
 
 ## License
 

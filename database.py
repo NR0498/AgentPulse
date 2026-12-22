@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     and_,
     create_engine,
+    delete,
     exists,
     func,
     inspect,
@@ -23,7 +24,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from config import settings
 
@@ -42,6 +43,7 @@ class TaskLog(Base):
     __tablename__ = "task_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(128), default="demo", index=True)
     task_type: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(24), index=True)
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
@@ -59,6 +61,7 @@ class TaskLog(Base):
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "owner_id": self.owner_id,
             "task_type": self.task_type,
             "status": self.status,
             "payload": json.loads(self.payload_json or "{}"),
@@ -109,17 +112,48 @@ class AgentDecision(Base):
 class SystemConfig(Base):
     __tablename__ = "system_config"
 
-    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(String(192), primary_key=True)
     value_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class MonitorTarget(Base):
+    __tablename__ = "monitor_targets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(128), default="demo", index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    target: Mapped[str] = mapped_column(String(500))
+    last_status: Mapped[str] = mapped_column(String(24), default="UNCHECKED")
+    last_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "owner_id": self.owner_id,
+            "name": self.name,
+            "kind": self.kind,
+            "target": self.target,
+            "last_status": self.last_status,
+            "last_message": self.last_message,
+            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
+            "created_at": self.created_at.isoformat(),
+        }
+
+
+_db_url = settings.resolved_database_url
 engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
-if settings.resolved_database_url.startswith("sqlite"):
+if _db_url.startswith("sqlite"):
     engine_kwargs["connect_args"] = {"check_same_thread": False}
-if settings.resolved_database_url == "sqlite:///:memory:":
-    engine_kwargs["poolclass"] = StaticPool
-engine = create_engine(settings.resolved_database_url, **engine_kwargs)
+    if _db_url == "sqlite:///:memory:":
+        engine_kwargs["poolclass"] = StaticPool
+elif settings.is_vercel and _db_url.startswith("postgresql"):
+    # Avoid exhausting free-tier Postgres connection pools in serverless functions.
+    engine_kwargs["poolclass"] = NullPool
+engine = create_engine(_db_url, **engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 _init_lock = threading.Lock()
@@ -136,19 +170,38 @@ def init() -> None:
 
 def _ensure_schema_columns() -> None:
     inspector = inspect(engine)
-    if "agent_decisions" not in inspector.get_table_names():
-        return
-    columns = {column["name"] for column in inspector.get_columns("agent_decisions")}
-    if "attempt" not in columns:
-        with engine.begin() as connection:
-            connection.execute(text("ALTER TABLE agent_decisions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"))
-        logger.info("Added missing 'attempt' column to agent_decisions table")
-    if "mode" not in columns:
-        with engine.begin() as connection:
-            connection.execute(
-                text("ALTER TABLE agent_decisions ADD COLUMN mode VARCHAR(24) NOT NULL DEFAULT 'manual'")
-            )
-        logger.info("Added missing 'mode' column to agent_decisions table")
+    tables = set(inspector.get_table_names())
+
+    if "agent_decisions" in tables:
+        columns = {column["name"] for column in inspector.get_columns("agent_decisions")}
+        if "attempt" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE agent_decisions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1"))
+            logger.info("Added missing 'attempt' column to agent_decisions table")
+        if "mode" not in columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE agent_decisions ADD COLUMN mode VARCHAR(24) NOT NULL DEFAULT 'manual'")
+                )
+            logger.info("Added missing 'mode' column to agent_decisions table")
+
+    if "task_logs" in tables:
+        columns = {column["name"] for column in inspector.get_columns("task_logs")}
+        if "owner_id" not in columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE task_logs ADD COLUMN owner_id VARCHAR(128) NOT NULL DEFAULT 'demo'")
+                )
+            logger.info("Added missing 'owner_id' column to task_logs table")
+
+    if "monitor_targets" in tables:
+        columns = {column["name"] for column in inspector.get_columns("monitor_targets")}
+        if "owner_id" not in columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE monitor_targets ADD COLUMN owner_id VARCHAR(128) NOT NULL DEFAULT 'demo'")
+                )
+            logger.info("Added missing 'owner_id' column to monitor_targets table")
 
 
 def ensure_initialized() -> None:
@@ -173,13 +226,26 @@ def check_database_health() -> bool:
         return False
 
 
-def create_task(task_type: str, payload: dict[str, Any], worker: str = "inline") -> dict[str, Any]:
+def create_task(
+    task_type: str,
+    payload: dict[str, Any],
+    worker: str = "inline",
+    owner_id: str = "demo",
+    status: str = "PENDING",
+    attempts: int = 0,
+    error_type: str | None = None,
+    error_message: str | None = None,
+) -> dict[str, Any]:
     task = TaskLog(
         id=str(uuid.uuid4()),
+        owner_id=owner_id,
         task_type=task_type,
-        status="PENDING",
+        status=status,
         payload_json=json.dumps(payload),
         worker=worker,
+        attempts=attempts,
+        error_type=error_type,
+        error_message=error_message,
     )
     with _session() as session:
         session.add(task)
@@ -202,23 +268,39 @@ def update_task(task_id: str, **fields: Any) -> dict[str, Any] | None:
         return task.to_dict()
 
 
-def get_task(task_id: str) -> dict[str, Any] | None:
+def get_task(task_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
     with _session() as session:
         task = session.get(TaskLog, task_id)
-        return task.to_dict() if task else None
+        if not task:
+            return None
+        if owner_id is not None and task.owner_id != owner_id:
+            return None
+        return task.to_dict()
 
 
-def list_tasks(status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+def list_tasks(
+    status: str | None = None,
+    limit: int = 100,
+    owner_id: str | None = "demo",
+) -> list[dict[str, Any]]:
     with _session() as session:
         query = select(TaskLog).order_by(TaskLog.created_at.desc()).limit(limit)
+        if owner_id is not None:
+            query = query.where(TaskLog.owner_id == owner_id)
         if status:
             query = query.where(TaskLog.status == status)
         return [item.to_dict() for item in session.scalars(query)]
 
 
-def unresolved_failures(limit: int = 100, undecided_only: bool = False) -> list[dict[str, Any]]:
+def unresolved_failures(
+    limit: int = 100,
+    undecided_only: bool = False,
+    owner_id: str | None = None,
+) -> list[dict[str, Any]]:
     with _session() as session:
         query = select(TaskLog).where(TaskLog.status == "FAILED", TaskLog.resolved_at.is_(None))
+        if owner_id is not None:
+            query = query.where(TaskLog.owner_id == owner_id)
         if undecided_only:
             has_decision = exists(
                 select(AgentDecision.id).where(
@@ -269,13 +351,33 @@ def save_decision(
         return record.to_dict()
 
 
-def get_autopilot_config() -> dict[str, Any]:
+def mark_decision_published(decision_id: str) -> None:
+    with _session() as session:
+        decision = session.get(AgentDecision, decision_id)
+        if decision:
+            decision.published = True
+            session.commit()
+
+
+def list_decisions(limit: int = 100, owner_id: str | None = None) -> list[dict[str, Any]]:
+    with _session() as session:
+        query = select(AgentDecision)
+        if owner_id is not None:
+            query = query.join(TaskLog, AgentDecision.task_id == TaskLog.id).where(TaskLog.owner_id == owner_id)
+        query = query.order_by(AgentDecision.created_at.desc()).limit(limit)
+        return [item.to_dict() for item in session.scalars(query)]
+
+
+def get_autopilot_config(owner_id: str = "demo") -> dict[str, Any]:
     default_cfg = {
         "enabled": settings.autopilot_enabled,
         "min_confidence": settings.autopilot_min_confidence,
     }
+    key = f"autopilot:{owner_id}"
     with _session() as session:
-        row = session.get(SystemConfig, "autopilot")
+        row = session.get(SystemConfig, key)
+        if not row and owner_id == "demo":
+            row = session.get(SystemConfig, "autopilot")
         if not row:
             return default_cfg
         saved = json.loads(row.value_json or "{}")
@@ -285,8 +387,12 @@ def get_autopilot_config() -> dict[str, Any]:
         }
 
 
-def set_autopilot_config(enabled: bool, min_confidence: float | None = None) -> dict[str, Any]:
-    current = get_autopilot_config()
+def set_autopilot_config(
+    enabled: bool,
+    min_confidence: float | None = None,
+    owner_id: str = "demo",
+) -> dict[str, Any]:
+    current = get_autopilot_config(owner_id=owner_id)
     updated = {
         "enabled": bool(enabled),
         "min_confidence": round(
@@ -294,48 +400,180 @@ def set_autopilot_config(enabled: bool, min_confidence: float | None = None) -> 
             2,
         ),
     }
+    key = f"autopilot:{owner_id}"
     with _session() as session:
-        row = session.get(SystemConfig, "autopilot")
+        row = session.get(SystemConfig, key)
         if row:
             row.value_json = json.dumps(updated)
             row.updated_at = utcnow()
         else:
-            session.add(SystemConfig(key="autopilot", value_json=json.dumps(updated)))
+            session.add(SystemConfig(key=key, value_json=json.dumps(updated)))
         session.commit()
     return updated
 
 
-def mark_decision_published(decision_id: str) -> None:
+def get_alert_config(owner_id: str = "demo") -> dict[str, Any]:
+    default_url = settings.default_alert_webhook_url if owner_id == "demo" else ""
+    default_cfg = {
+        "webhook_url": default_url,
+        "notify_on_failure": True,
+        "notify_on_escalate": True,
+        "notify_on_auto_heal": False,
+    }
+    key = f"alerts:{owner_id}"
     with _session() as session:
-        decision = session.get(AgentDecision, decision_id)
-        if decision:
-            decision.published = True
-            session.commit()
+        row = session.get(SystemConfig, key)
+        if not row:
+            return default_cfg
+        saved = json.loads(row.value_json or "{}")
+        return {
+            "webhook_url": str(saved.get("webhook_url", default_cfg["webhook_url"]) or "").strip(),
+            "notify_on_failure": bool(saved.get("notify_on_failure", True)),
+            "notify_on_escalate": bool(saved.get("notify_on_escalate", True)),
+            "notify_on_auto_heal": bool(saved.get("notify_on_auto_heal", False)),
+        }
 
 
-def list_decisions(limit: int = 100) -> list[dict[str, Any]]:
+def set_alert_config(
+    webhook_url: str | None = None,
+    notify_on_failure: bool | None = None,
+    notify_on_escalate: bool | None = None,
+    notify_on_auto_heal: bool | None = None,
+    owner_id: str = "demo",
+) -> dict[str, Any]:
+    current = get_alert_config(owner_id=owner_id)
+    updated = {
+        "webhook_url": current["webhook_url"] if webhook_url is None else webhook_url.strip(),
+        "notify_on_failure": current["notify_on_failure"] if notify_on_failure is None else bool(notify_on_failure),
+        "notify_on_escalate": current["notify_on_escalate"] if notify_on_escalate is None else bool(notify_on_escalate),
+        "notify_on_auto_heal": (
+            current["notify_on_auto_heal"] if notify_on_auto_heal is None else bool(notify_on_auto_heal)
+        ),
+    }
+    key = f"alerts:{owner_id}"
     with _session() as session:
-        query = select(AgentDecision).order_by(AgentDecision.created_at.desc()).limit(limit)
+        row = session.get(SystemConfig, key)
+        if row:
+            row.value_json = json.dumps(updated)
+            row.updated_at = utcnow()
+        else:
+            session.add(SystemConfig(key=key, value_json=json.dumps(updated)))
+        session.commit()
+    return updated
+
+
+def create_monitor(name: str, kind: str, target: str, owner_id: str = "demo") -> dict[str, Any]:
+    monitor = MonitorTarget(
+        id=str(uuid.uuid4()),
+        owner_id=owner_id,
+        name=name.strip(),
+        kind=kind,
+        target=target.strip(),
+        last_status="UNCHECKED",
+    )
+    with _session() as session:
+        session.add(monitor)
+        session.commit()
+        return monitor.to_dict()
+
+
+def list_monitors(limit: int = 50, owner_id: str | None = None) -> list[dict[str, Any]]:
+    with _session() as session:
+        query = select(MonitorTarget).order_by(MonitorTarget.created_at.desc()).limit(limit)
+        if owner_id is not None:
+            query = query.where(MonitorTarget.owner_id == owner_id)
         return [item.to_dict() for item in session.scalars(query)]
 
 
-def dashboard_stats() -> dict[str, Any]:
+def get_monitor(monitor_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
     with _session() as session:
-        total = session.scalar(select(func.count()).select_from(TaskLog)) or 0
+        monitor = session.get(MonitorTarget, monitor_id)
+        if not monitor:
+            return None
+        if owner_id is not None and monitor.owner_id != owner_id:
+            return None
+        return monitor.to_dict()
+
+
+def update_monitor(monitor_id: str, **fields: Any) -> dict[str, Any] | None:
+    with _session() as session:
+        monitor = session.get(MonitorTarget, monitor_id)
+        if not monitor:
+            return None
+        for key, value in fields.items():
+            if hasattr(monitor, key):
+                setattr(monitor, key, value)
+        session.commit()
+        return monitor.to_dict()
+
+
+def delete_monitor(monitor_id: str, owner_id: str | None = None) -> bool:
+    with _session() as session:
+        monitor = session.get(MonitorTarget, monitor_id)
+        if not monitor:
+            return False
+        if owner_id is not None and monitor.owner_id != owner_id:
+            return False
+        session.delete(monitor)
+        session.commit()
+        return True
+
+
+def reset_workspace(owner_id: str = "demo", include_monitors: bool = False) -> dict[str, Any]:
+    with _session() as session:
+        task_ids = list(session.scalars(select(TaskLog.id).where(TaskLog.owner_id == owner_id)))
+        deleted_decisions = 0
+        if task_ids:
+            res_d = session.execute(delete(AgentDecision).where(AgentDecision.task_id.in_(task_ids)))
+            deleted_decisions = res_d.rowcount or 0
+        res_t = session.execute(delete(TaskLog).where(TaskLog.owner_id == owner_id))
+        deleted_tasks = res_t.rowcount or 0
+        deleted_monitors = 0
+        if include_monitors:
+            res_m = session.execute(delete(MonitorTarget).where(MonitorTarget.owner_id == owner_id))
+            deleted_monitors = res_m.rowcount or 0
+        session.commit()
+        return {
+            "deleted_tasks": deleted_tasks,
+            "deleted_decisions": deleted_decisions,
+            "deleted_monitors": deleted_monitors,
+        }
+
+
+def dashboard_stats(owner_id: str | None = "demo") -> dict[str, Any]:
+    with _session() as session:
+        task_filter = [TaskLog.owner_id == owner_id] if owner_id is not None else []
+        total = session.scalar(select(func.count()).select_from(TaskLog).where(*task_filter)) or 0
         by_status = dict(
-            session.execute(select(TaskLog.status, func.count()).group_by(TaskLog.status)).all()
+            session.execute(
+                select(TaskLog.status, func.count()).where(*task_filter).group_by(TaskLog.status)
+            ).all()
         )
-        decisions = session.scalar(select(func.count()).select_from(AgentDecision)) or 0
-        auto_decisions = (
-            session.scalar(
-                select(func.count()).select_from(AgentDecision).where(AgentDecision.mode == "autonomous")
+        decision_query = select(func.count()).select_from(AgentDecision)
+        auto_query = select(func.count()).select_from(AgentDecision).where(AgentDecision.mode == "autonomous")
+        avg_query = select(func.avg(AgentDecision.confidence))
+        action_query = select(AgentDecision.action, func.count())
+        if owner_id is not None:
+            decision_query = decision_query.join(TaskLog, AgentDecision.task_id == TaskLog.id).where(
+                TaskLog.owner_id == owner_id
             )
-            or 0
-        )
-        avg_confidence = session.scalar(select(func.avg(AgentDecision.confidence))) or 0
-        action_rows = session.execute(
-            select(AgentDecision.action, func.count()).group_by(AgentDecision.action)
-        ).all()
+            auto_query = auto_query.join(TaskLog, AgentDecision.task_id == TaskLog.id).where(
+                TaskLog.owner_id == owner_id
+            )
+            avg_query = avg_query.join(TaskLog, AgentDecision.task_id == TaskLog.id).where(
+                TaskLog.owner_id == owner_id
+            )
+            action_query = action_query.join(TaskLog, AgentDecision.task_id == TaskLog.id).where(
+                TaskLog.owner_id == owner_id
+            )
+        decisions = session.scalar(decision_query) or 0
+        auto_decisions = session.scalar(auto_query) or 0
+        avg_confidence = session.scalar(avg_query) or 0
+        action_rows = session.execute(action_query.group_by(AgentDecision.action)).all()
+
+        monitor_filter = [MonitorTarget.owner_id == owner_id] if owner_id is not None else []
+        monitors_count = session.scalar(select(func.count()).select_from(MonitorTarget).where(*monitor_filter)) or 0
+
         escalated = by_status.get("ESCALATED", 0)
         dead_lettered = by_status.get("DEAD_LETTERED", 0)
         resolved = by_status.get("RESOLVED", 0) + escalated + dead_lettered
@@ -350,6 +588,7 @@ def dashboard_stats() -> dict[str, Any]:
             "resolved": resolved,
             "decisions": decisions,
             "autonomous_decisions": auto_decisions,
+            "monitors_count": monitors_count,
             "success_rate": round((by_status.get("SUCCESS", 0) / total * 100), 1) if total else 0,
             "avg_confidence": round(float(avg_confidence) * 100, 1),
             "actions": {name: count for name, count in action_rows},

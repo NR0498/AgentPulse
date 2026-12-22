@@ -4,6 +4,11 @@ import hashlib
 import time
 from typing import Any, Callable
 
+import httpx
+
+from config import settings
+from monitors import check_github_actions, check_url_health, validate_public_url
+
 
 class TaskExecutionError(RuntimeError):
     pass
@@ -46,6 +51,62 @@ def _clean_dataset(payload: dict[str, Any], attempt: int) -> dict[str, Any]:
     return {"rows_processed": rows, "duplicates_removed": max(1, rows // 20)}
 
 
+def _url_health_check(payload: dict[str, Any], attempt: int) -> dict[str, Any]:
+    url = str(payload.get("url", "")).strip()
+    if not url:
+        raise ValueError("Missing 'url' field in payload.")
+    expected = payload.get("expected_status")
+    expected_int = int(expected) if expected not in (None, "") else None
+    timeout_s = float(payload.get("timeout_seconds", 8.0))
+    return check_url_health(url, expected_status=expected_int, timeout_seconds=timeout_s)
+
+
+def _github_ci_check(payload: dict[str, Any], attempt: int) -> dict[str, Any]:
+    repo = str(payload.get("repo", "")).strip()
+    if not repo:
+        raise ValueError("Missing 'repo' field (e.g. 'owner/repo') in payload.")
+    token = str(payload.get("_github_token", "")).strip() or settings.github_token
+    return check_github_actions(repo, github_token=token)
+
+
+def _external_incident(payload: dict[str, Any], attempt: int) -> dict[str, Any]:
+    retry_url = str(payload.get("retry_url") or "").strip()
+    method = str(payload.get("retry_method") or "POST").upper()
+    if attempt >= 2 and retry_url:
+        safe_url = validate_public_url(retry_url)
+        timeout = httpx.Timeout(10.0, connect=5.0)
+        headers = {"Content-Type": "application/json", "User-Agent": "AgentPulse-Recovery/1.4"}
+        try:
+            if method == "GET":
+                response = httpx.get(safe_url, timeout=timeout, headers=headers)
+            else:
+                response = httpx.post(
+                    safe_url,
+                    json={
+                        "source": "agentpulse",
+                        "attempt": attempt,
+                        "app_name": payload.get("app_name"),
+                        "job_name": payload.get("job_name"),
+                        "context": payload.get("context") or {},
+                    },
+                    timeout=timeout,
+                    headers=headers,
+                )
+        except httpx.TimeoutException as exc:
+            raise TimeoutError(f"Retry callback {safe_url} timed out") from exc
+        except httpx.RequestError as exc:
+            raise ConnectionError(f"Retry callback {safe_url} failed: {type(exc).__name__}") from exc
+        if 200 <= response.status_code < 300:
+            return {"retried": True, "retry_url": safe_url, "status_code": response.status_code}
+        if response.status_code in {429, 502, 503, 504}:
+            raise ConnectionError(f"Retry callback returned HTTP {response.status_code}")
+        raise RuntimeError(f"Retry callback returned HTTP {response.status_code}")
+
+    if attempt >= 2 and not retry_url:
+        return {"retried": False, "note": "No retry_url supplied; marked recovered for tracking."}
+    raise RuntimeError(str(payload.get("error_message") or "External app incident reported"))
+
+
 TASKS: dict[str, dict[str, Any]] = {
     "network_sync": {
         "label": "Network sync",
@@ -77,6 +138,25 @@ TASKS: dict[str, dict[str, Any]] = {
         "handler": _clean_dataset,
         "defaults": {"rows": 1000, "source_corrupt": True},
     },
+    "url_health_check": {
+        "label": "Live Website / API check",
+        "description": "Perform a real HTTP health check on any public URL or API endpoint.",
+        "handler": _url_health_check,
+        "defaults": {"url": "https://httpbin.org/status/503"},
+    },
+    "github_ci_check": {
+        "label": "GitHub Actions CI check",
+        "description": "Inspect the latest GitHub Actions run for any public repository.",
+        "handler": _github_ci_check,
+        "defaults": {"repo": "NR0498/agentpulse"},
+    },
+    "external_incident": {
+        "label": "Live App Webhook Incident",
+        "description": "Incident pushed by any live app via POST /api/webhooks/incident.",
+        "handler": _external_incident,
+        "defaults": {"app_name": "my-live-app", "job_name": "send_invoice"},
+        "hidden_from_catalog": True,
+    },
 }
 
 
@@ -89,6 +169,7 @@ def public_catalog() -> list[dict[str, Any]]:
             "defaults": value["defaults"],
         }
         for key, value in TASKS.items()
+        if not value.get("hidden_from_catalog")
     ]
 
 
@@ -99,4 +180,3 @@ def execute(task_type: str, payload: dict[str, Any], attempt: int) -> dict[str, 
     time.sleep(min(float(payload.get("delay_seconds", 0)), 1.5))
     handler: Callable[[dict[str, Any], int], dict[str, Any]] = task["handler"]
     return handler(payload, attempt)
-

@@ -8,21 +8,49 @@ from collections import Counter
 from typing import Any
 
 import boto3
+import httpx
 from botocore.config import Config
 
-from config import settings
+from config import AIConfig, settings
 from database import get_decision_for_attempt, mark_decision_published, save_decision
 
 logger = logging.getLogger("agentpulse.agent")
 
 ALLOWED_ACTIONS = {"RETRY", "RETRY_WITH_FIX", "REASSIGN", "ESCALATE", "DEAD_LETTER"}
 
+FRIENDLY_TASKS = {
+    "network_sync": "Sync Store Inventory",
+    "data_validation": "Check Customer List",
+    "report_generation": "Monthly PDF Export",
+    "flaky_api": "Payment Webhook",
+    "clean_dataset": "Corrupted Backup",
+    "url_health_check": "Website / API Monitor",
+    "github_ci_check": "GitHub Actions CI Monitor",
+    "external_incident": "Live App Webhook Incident",
+}
+
 
 def _heuristic(task: dict[str, Any]) -> dict[str, Any]:
     error = f"{task.get('error_type', '')} {task.get('error_message', '')}".lower()
     attempts = int(task.get("attempts", 0))
+    task_type = task.get("task_type", "")
 
-    if any(term in error for term in ("timeout", "503", "connection", "temporar")):
+    if task_type == "github_ci_check":
+        if any(term in error for term in ("timed_out", "timeout", "network", "cancelled")):
+            action = "RETRY" if attempts < 3 else "ESCALATE"
+            confidence = 0.89
+            reason = "The GitHub Actions workflow appears to have failed due to a transient runner or timeout issue."
+        else:
+            action = "ESCALATE"
+            confidence = 0.91
+            reason = (
+                "A GitHub Actions build or test failure typically requires a code or configuration fix; "
+                "escalating with a clear summary prevents blind workflow reruns."
+            )
+    elif any(
+        term in error
+        for term in ("timeout", "503", "502", "504", "429", "connection", "temporar", "unreachable")
+    ):
         action = "RETRY" if attempts < 3 else "ESCALATE"
         confidence = 0.92
         reason = "The failure signature is transient and commonly clears with exponential backoff."
@@ -30,26 +58,27 @@ def _heuristic(task: dict[str, Any]) -> dict[str, Any]:
         action = "REASSIGN"
         confidence = 0.94
         reason = "The task exceeded the current worker's resource envelope and should move to a high-memory queue."
-    elif any(term in error for term in ("validation", "missing", "schema")):
+    elif any(term in error for term in ("validation", "missing", "schema", "400", "422")):
         action = "RETRY_WITH_FIX"
         confidence = 0.96
         reason = "The input is structurally invalid; an unchanged retry would repeat the same failure."
-    elif any(term in error for term in ("checksum", "corrupt", "cannot be repaired")):
+    elif any(term in error for term in ("checksum", "corrupt", "cannot be repaired", "404", "410")):
         action = "DEAD_LETTER"
-        confidence = 0.97
-        reason = "The source artifact is permanently corrupt and automated retry cannot recover it."
+        confidence = 0.95
+        reason = "The target or source artifact is permanently missing or corrupt and automated retry cannot fix it."
     else:
         action = "ESCALATE"
-        confidence = 0.72
-        reason = "The failure does not match a safe automated recovery policy."
+        confidence = 0.78
+        reason = "The failure does not match a safe automated recovery policy and needs human review."
 
     return {
         "action": action,
         "confidence": confidence,
         "reasoning": reason,
         "postmortem": (
-            f"{task['task_type']} failed on attempt {attempts}: {task.get('error_message')}. "
-            f"AgentPulse selected {action} to minimize repeated work while preserving an audit trail."
+            f"{FRIENDLY_TASKS.get(task_type, task_type)} failed on attempt {attempts}: "
+            f"{task.get('error_message')}. AgentPulse selected {action} to minimize repeated work "
+            f"while preserving a full audit trail."
         ),
         "source": "policy-engine",
     }
@@ -76,48 +105,154 @@ def _validate_decision(decision: dict[str, Any]) -> dict[str, Any]:
         "confidence": confidence,
         "reasoning": reasoning,
         "postmortem": postmortem,
-        "source": decision.get("source", "anthropic"),
+        "source": decision.get("source", "ai-model"),
     }
 
 
-def _llm_decision(task: dict[str, Any]) -> dict[str, Any]:
-    from anthropic import Anthropic
+def _raise_for_llm_error(resp: httpx.Response) -> None:
+    if resp.status_code < 400:
+        return
+    message = resp.reason_phrase or f"HTTP {resp.status_code}"
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                message = str(err["message"])
+            elif data.get("message"):
+                message = str(data["message"])
+            elif data.get("detail"):
+                message = str(data["detail"])
+    except Exception:
+        text = (resp.text or "").strip()
+        if text:
+            message = text[:200]
+    message = re.sub(r"(key=)[^&\s\"']+", r"\1[REDACTED]", message)
+    raise RuntimeError(f"HTTP {resp.status_code}: {message}")
 
-    client = Anthropic(api_key=settings.anthropic_api_key)
+
+def call_llm(prompt: str, ai_config: AIConfig, max_tokens: int = 650, temperature: float = 0.0) -> str:
+    """Call any configured AI provider via standard HTTPS (Groq, Gemini, OpenRouter, OpenAI, Anthropic, Custom)."""
+    provider = ai_config.provider
+    timeout = httpx.Timeout(25.0, connect=8.0)
+
+    if provider == "gemini":
+        is_vertex_express = ai_config.api_key.startswith("AQ.")
+        default_ai_studio = "https://generativelanguage.googleapis.com/v1beta"
+        base = (ai_config.base_url or default_ai_studio).rstrip("/")
+        if is_vertex_express and base == default_ai_studio:
+            url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{ai_config.model}:generateContent"
+        else:
+            url = f"{base}/models/{ai_config.model}:generateContent"
+        headers = {
+            "x-goog-api-key": ai_config.api_key,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+        }
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(url, headers=headers, json=payload)
+            _raise_for_llm_error(resp)
+            data = resp.json()
+        candidates = data.get("candidates") or []
+        parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+        return "".join(part.get("text", "") for part in parts)
+
+    if provider == "anthropic":
+        base = (ai_config.base_url or "https://api.anthropic.com/v1").rstrip("/")
+        headers = {
+            "x-api-key": ai_config.api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        payload = {
+            "model": ai_config.model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(f"{base}/messages", headers=headers, json=payload)
+            _raise_for_llm_error(resp)
+            data = resp.json()
+        return "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
+
+    # OpenAI-compatible providers: Groq, OpenRouter, OpenAI, Custom (Ollama/DeepSeek/Mistral/Together)
+    base = ai_config.base_url.rstrip("/")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if ai_config.api_key:
+        headers["Authorization"] = f"Bearer {ai_config.api_key}"
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://agentpulse.vercel.app"
+        headers["X-Title"] = "AgentPulse"
+
+    payload = {
+        "model": ai_config.model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(url, headers=headers, json=payload)
+        _raise_for_llm_error(resp)
+        data = resp.json()
+    choices = data.get("choices") or []
+    return str(choices[0]["message"]["content"]) if choices else ""
+
+
+def test_ai_connection(ai_config: AIConfig) -> dict[str, Any]:
+    if ai_config.provider == "policy":
+        return {
+            "ok": True,
+            "provider": "policy",
+            "model": "deterministic-v1",
+            "message": "Built-in Free Engine is active — no API key needed.",
+        }
+    reply = call_llm('Reply with ONLY valid JSON: {"status": "ok"}', ai_config, max_tokens=40, temperature=0.0)
+    return {
+        "ok": True,
+        "provider": ai_config.provider,
+        "model": ai_config.model,
+        "message": f"Connected to {ai_config.provider} ({ai_config.model}).",
+        "sample": reply[:80],
+    }
+
+
+def _llm_decision(task: dict[str, Any], ai_config: AIConfig) -> dict[str, Any]:
     prompt = f"""
-You are a cautious distributed-systems incident recovery agent.
+You are a cautious distributed-systems and DevOps incident recovery agent.
 Choose exactly one action: RETRY, RETRY_WITH_FIX, REASSIGN, ESCALATE, DEAD_LETTER.
-Never invent missing facts. Prefer escalation when automated recovery is unsafe.
+Never invent missing facts. Prefer ESCALATE when automated recovery is unsafe.
+Write reasoning and postmortem in clear, plain English suitable for both engineers and non-technical operators.
 
 Failure context:
 {json.dumps(task, default=str)}
 
-Return only JSON with: action, confidence (0-1), reasoning, postmortem.
+Return ONLY valid JSON with keys: action, confidence (0-1), reasoning, postmortem.
 """
-    response = client.messages.create(
-        model=settings.anthropic_model,
-        max_tokens=650,
-        temperature=0,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    content = "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
+    content = call_llm(prompt, ai_config, max_tokens=650, temperature=0.0)
     decision = _extract_json(content)
-    decision["source"] = "anthropic"
+    decision["source"] = f"{ai_config.provider}:{ai_config.model}"[:32]
     return _validate_decision(decision)
 
 
-def diagnose(task: dict[str, Any]) -> dict[str, Any]:
-    if settings.anthropic_api_key:
+def diagnose(task: dict[str, Any], ai_config: AIConfig | None = None) -> dict[str, Any]:
+    cfg = ai_config or settings.resolve_ai_config()
+    if cfg.provider != "policy":
         try:
-            return _llm_decision(task)
+            return _llm_decision(task, cfg)
         except Exception as exc:
             logger.warning(
-                "Anthropic diagnosis failed for task_id=%s (%s); falling back to policy engine",
+                "AI provider=%s diagnosis failed for task_id=%s (%s); falling back to policy engine",
+                cfg.provider,
                 task.get("id"),
                 type(exc).__name__,
             )
             fallback = _heuristic(task)
-            fallback["reasoning"] += f" LLM fallback activated after {type(exc).__name__}."
+            fallback["reasoning"] += f" Policy fallback activated after {cfg.provider} {type(exc).__name__}."
             return fallback
     return _heuristic(task)
 
@@ -149,13 +284,14 @@ def process_failure(
     task: dict[str, Any],
     reuse_existing: bool = False,
     mode: str = "manual",
+    ai_config: AIConfig | None = None,
 ) -> dict[str, Any]:
     attempt = int(task.get("attempts", 0))
     if reuse_existing:
         existing = get_decision_for_attempt(task["id"], attempt)
         if existing:
             return existing
-    decision = diagnose(task)
+    decision = diagnose(task, ai_config=ai_config)
     saved = save_decision(task["id"], decision, attempt=attempt, mode=mode)
     event = {**saved, "task": task}
     if publish_decision(event):
@@ -164,31 +300,27 @@ def process_failure(
     return saved
 
 
-FRIENDLY_TASKS = {
-    "network_sync": "Sync Store Inventory",
-    "data_validation": "Check Customer List",
-    "report_generation": "Monthly PDF Export",
-    "flaky_api": "Payment Webhook",
-    "clean_dataset": "Corrupted Backup",
-}
-
-
 def _assistant_fallback(question: str, snapshot: dict[str, Any]) -> dict[str, Any]:
     q = question.lower().strip()
     stats = snapshot["stats"]
     tasks = snapshot["recent_tasks"]
     decisions = snapshot["recent_decisions"]
     autopilot = snapshot["autopilot"]
+    monitors = snapshot.get("monitors", [])
 
     total = stats["total"]
     if total == 0:
         return {
             "answer": (
-                "No jobs have run yet, so everything is quiet. Click 'Launch all 4 failure demos' on the "
-                "dashboard, or turn on Autopilot Mode to watch AgentPulse diagnose and fix failures automatically."
+                "No jobs have run yet, so everything is quiet. Click 'Launch all 4 failure demos', "
+                "check a real website or GitHub repo in Live Monitors, or turn on Autopilot Mode."
             ),
-            "highlights": ["0 jobs recorded", f"Autopilot is {'ON' if autopilot['enabled'] else 'OFF'}"],
-            "source": "assistant-engine",
+            "highlights": [
+                "0 jobs recorded",
+                f"Live monitors: {len(monitors)}",
+                f"Autopilot is {'ON' if autopilot['enabled'] else 'OFF'}",
+            ],
+            "source": "built-in-assistant",
         }
 
     failed_tasks = [t for t in tasks if t["status"] == "FAILED"]
@@ -204,7 +336,20 @@ def _assistant_fallback(question: str, snapshot: dict[str, Any]) -> dict[str, An
     )
     action_summary = ", ".join(f"{k}: {v}" for k, v in stats.get("actions", {}).items()) or "none yet"
 
-    if any(word in q for word in ("why", "fail", "broke", "error", "wrong", "issue")):
+    if any(word in q for word in ("monitor", "website", "url", "github", "action", "ci")):
+        if monitors:
+            down = [m for m in monitors if m.get("last_status") == "FAILED"]
+            answer = (
+                f"You are watching {len(monitors)} live monitor(s): "
+                f"{len(down)} currently showing issues and {len(monitors) - len(down)} healthy/unchecked. "
+                "Click 'Check all monitors' anytime to run live website and GitHub Actions health checks."
+            )
+        else:
+            answer = (
+                "No live websites or GitHub repositories are being monitored yet. "
+                "Add any public URL or GitHub repo (like owner/repo) in the Live DevOps Monitors section!"
+            )
+    elif any(word in q for word in ("why", "fail", "broke", "error", "wrong", "issue")):
         if error_counts:
             top_reasons = "; ".join(f"{name} ({count}x)" for name, count in error_counts.most_common(3))
             answer = (
@@ -248,29 +393,28 @@ def _assistant_fallback(question: str, snapshot: dict[str, Any]) -> dict[str, An
             f"AgentPulse has made {stats['decisions']} recovery decision(s) at "
             f"{stats['avg_confidence']}% average confidence "
             f"({stats.get('autonomous_decisions', 0)} autonomous; Autopilot is {ap_state}). "
-            f"Quarantined: {stats.get('dead_lettered', 0)} · Escalated to humans: {stats.get('escalated', 0)}."
+            f"Live monitors: {len(monitors)} · Quarantined: {stats.get('dead_lettered', 0)} · "
+            f"Escalated: {stats.get('escalated', 0)}."
         )
 
     highlights = [
         f"Success rate: {stats['success_rate']}% ({stats['success']}/{total})",
         f"Open failures: {stats['failure']}",
         f"Autonomous AI fixes: {stats.get('autonomous_decisions', 0)}/{stats['decisions']}",
-        f"Autopilot: {'ON' if autopilot['enabled'] else 'OFF'}",
+        f"Live monitors: {len(monitors)}",
     ]
     if failed_tasks:
         highlights.append(f"Next step: click 'Fix all failures with AI' to heal {len(failed_tasks)} open job(s)")
     elif decisions:
         highlights.append(f"Latest AI action: {decisions[0]['action']} ({round(decisions[0]['confidence'] * 100)}%)")
 
-    return {"answer": answer, "highlights": highlights, "source": "assistant-engine"}
+    return {"answer": answer, "highlights": highlights, "source": "built-in-assistant"}
 
 
-def ask_assistant(question: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-    if settings.anthropic_api_key:
+def ask_assistant(question: str, snapshot: dict[str, Any], ai_config: AIConfig | None = None) -> dict[str, Any]:
+    cfg = ai_config or settings.resolve_ai_config()
+    if cfg.provider != "policy":
         try:
-            from anthropic import Anthropic
-
-            client = Anthropic(api_key=settings.anthropic_api_key)
             prompt = f"""
 You are the AgentPulse AI Operations Assistant.
 Answer the user's question in clear, friendly, plain English suitable for a non-technical manager or operator.
@@ -281,23 +425,21 @@ Live system snapshot:
 
 User question: {question}
 
-Return ONLY JSON with keys:
+Return ONLY valid JSON with keys:
 - answer (string, plain English explanation)
 - highlights (list of 3-4 short key bullet strings)
 """
-            response = client.messages.create(
-                model=settings.anthropic_model,
-                max_tokens=450,
-                temperature=0.2,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            content = "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
+            content = call_llm(prompt, cfg, max_tokens=450, temperature=0.2)
             parsed = _extract_json(content)
             answer = str(parsed.get("answer", "")).strip()
             highlights = [str(item) for item in parsed.get("highlights", [])][:5]
             if not answer:
                 raise ValueError("Empty assistant answer")
-            return {"answer": answer, "highlights": highlights, "source": "anthropic"}
+            return {"answer": answer, "highlights": highlights, "source": f"{cfg.provider}:{cfg.model}"}
         except Exception as exc:
-            logger.warning("Anthropic assistant failed (%s); falling back to local engine", type(exc).__name__)
+            logger.warning(
+                "AI assistant provider=%s failed (%s); using built-in fallback",
+                cfg.provider,
+                type(exc).__name__,
+            )
     return _assistant_fallback(question, snapshot)

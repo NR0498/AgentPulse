@@ -1,0 +1,16 @@
+media/
+tests/
+data/
+.git/
+.github/
+.pytest_cache/
+.ruff_cache/
+.tools/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.mp4
+Dockerfile
+docker-compose.yml
+.env

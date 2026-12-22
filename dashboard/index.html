@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="AgentPulse — Autopilot self-healing AI DevOps control plane.">
-  <title>AgentPulse · AI Operations Console</title>
+  <meta name="description" content="AgentPulse — simple, self-healing AI + DevOps control plane with live monitors, webhooks, Slack/Discord alerts, and Clerk sign-in.">
+  <title>AgentPulse · AI DevOps Console</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -22,17 +22,22 @@
       <span id="systemMode">Connecting</span>
     </div>
     <div class="topbar-actions">
-      <button class="key-button" id="apiKeyButton" type="button" title="Configure X-API-Key">API key</button>
-      <a class="docs-link" href="/api/docs" target="_blank">API docs <span>↗</span></a>
+      <button class="key-button ai-pill" id="aiSettingsButton" type="button" title="Choose any AI model or free API key">AI Model</button>
+      <button class="key-button" id="alertsButton" type="button" title="Configure Slack or Discord alerts">
+        <span class="status-dot" id="alertDot"></span>Alerts
+      </button>
+      <div id="clerkAuthArea" class="clerk-auth-area">
+        <button class="key-button signin-btn" id="signInButton" type="button">Sign In</button>
+      </div>
+      <a class="docs-link hide-mobile" href="/api/docs" target="_blank">API docs <span>↗</span></a>
     </div>
   </header>
 
   <main>
-    <section class="hero">
+    <section class="hero compact-hero">
       <div>
-        <div class="eyebrow">AI + DevOps Autopilot Control Plane</div>
-        <h1>Failures happen.<br><em>AI should heal them.</em></h1>
-        <p>Run real-world background jobs, let Autopilot fix failures automatically, and ask the built-in AI Ops Assistant anything in plain English.</p>
+        <h1>Failures happen.<br><em>Any AI can heal them.</em></h1>
+        <p>Connect your live websites, GitHub repos, or backend apps in seconds. Get Slack &amp; Discord alerts, let Autopilot fix failures automatically, and sign in with Clerk to keep your workspace private.</p>
       </div>
       <div class="hero-orbit" aria-hidden="true">
         <div class="orbit orbit-a"></div>
@@ -42,178 +47,321 @@
       </div>
     </section>
 
-    <section class="guide-strip" aria-label="How to use AgentPulse">
-      <div class="guide-step">
-        <span class="step-num">1</span>
-        <div>
-          <strong>Pick a business scenario</strong>
-          <p>Click a preset card below or launch all 4 scenarios at once. No coding required.</p>
-        </div>
+    <div class="auth-gate" id="authGate" hidden>
+      <div class="panel auth-gate-card">
+        <h2>Sign in to access your workspace</h2>
+        <p>This deployment requires Clerk authentication so your monitors, alert webhooks, and AI history stay private.</p>
+        <button class="button primary" id="gateSignInButton" type="button"><span>Sign in with Clerk</span><b>→</b></button>
       </div>
-      <div class="guide-step">
-        <span class="step-num">2</span>
-        <div>
-          <strong>Turn on Autopilot or diagnose</strong>
-          <p>Flip <em>Autopilot Mode ON</em> for hands-free healing, or click <em>Diagnose all failures</em> to inspect first.</p>
-        </div>
-      </div>
-      <div class="guide-step">
-        <span class="step-num">3</span>
-        <div>
-          <strong>Ask the AI Ops Assistant</strong>
-          <p>Ask plain-English questions below to get instant manager summaries and root-cause answers.</p>
-        </div>
-      </div>
-    </section>
+    </div>
 
-    <section class="stats-grid" aria-label="System metrics">
-      <article class="metric">
-        <div class="metric-label">Total jobs run</div>
-        <strong id="totalMetric">0</strong>
-        <span class="metric-note">All recorded tasks</span>
-      </article>
-      <article class="metric accent">
-        <div class="metric-label">Success rate</div>
-        <strong><span id="successMetric">0</span><small>%</small></strong>
-        <span class="metric-note">First pass + AI-recovered</span>
-      </article>
-      <article class="metric">
-        <div class="metric-label">Needs attention</div>
-        <strong id="failureMetric">0</strong>
-        <span class="metric-note">Open failed jobs</span>
-      </article>
-      <article class="metric">
-        <div class="metric-label">Autopilot fixes</div>
-        <strong id="autoMetric">0</strong>
-        <span class="metric-note">Hands-free AI recoveries · <span id="confidenceMetric">0</span>% avg conf</span>
-      </article>
-    </section>
+    <div id="workspaceShell">
+      <section class="stats-grid" aria-label="System metrics">
+        <article class="metric">
+          <div class="metric-label">Total jobs run</div>
+          <strong id="totalMetric">0</strong>
+          <span class="metric-note"><span id="monitorCountNote">0</span> live monitors</span>
+        </article>
+        <article class="metric accent">
+          <div class="metric-label">Success rate</div>
+          <strong><span id="successMetric">0</span><small>%</small></strong>
+          <span class="metric-note">First pass + AI-recovered</span>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Needs attention</div>
+          <strong id="failureMetric">0</strong>
+          <span class="metric-note">Open failed jobs</span>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Autopilot fixes</div>
+          <strong id="autoMetric">0</strong>
+          <span class="metric-note">Hands-free · <span id="confidenceMetric">0</span>% avg conf</span>
+        </article>
+      </section>
 
-    <section class="workspace">
-      <div class="panel launch-panel">
-        <div class="panel-heading">
-          <div><span class="kicker">Step 1 · No-code launcher</span><h2>Try a real-world scenario</h2></div>
-          <span class="shortcut">Safe sandbox</span>
+      <div class="primary-nav" role="tablist" aria-label="Dashboard sections">
+        <div class="nav-tabs">
+          <button class="nav-tab active" type="button" data-main-tab="live">Live Apps &amp; Connect</button>
+          <button class="nav-tab" type="button" data-main-tab="demo">Demo &amp; Autopilot</button>
+          <button class="nav-tab" type="button" data-main-tab="history">Ask AI &amp; History (<span id="navHistoryCount">0</span>)</button>
         </div>
-        <form id="taskForm">
-          <div class="scenario-grid" id="scenarioGrid" role="radiogroup" aria-label="Real-world job scenarios"></div>
-          <select id="taskType" name="taskType" class="sr-only" aria-label="Workload type"></select>
-          <div class="scenario-explain">
-            <strong id="scenarioTitle">Select a scenario</strong>
-            <p id="taskDescription" class="field-help"></p>
-            <span id="scenarioOutcome" class="scenario-outcome"></span>
-          </div>
-          <details class="advanced-box">
-            <summary>Advanced: Edit raw JSON input (optional)</summary>
-            <label for="payload">Input payload <span>JSON</span></label>
-            <textarea id="payload" name="payload" spellcheck="false"></textarea>
-          </details>
-          <div class="form-actions">
-            <button class="button primary" type="submit" id="submitButton">
-              <span>Run selected scenario</span><b>→</b>
-            </button>
-            <button class="button ghost" type="button" id="demoButton">Launch all 4 failure demos</button>
-          </div>
-        </form>
+        <button class="button ghost reset-btn" type="button" id="resetDemoButton" title="Clear tasks and decisions in this workspace">Reset Demo</button>
       </div>
 
-      <div class="panel agent-panel">
-        <div class="panel-heading">
-          <div><span class="kicker">Step 2 · Autonomous AI</span><h2>Recovery engine</h2></div>
-          <button class="icon-button" id="refreshButton" aria-label="Refresh dashboard">↻</button>
-        </div>
-
-        <div class="autopilot-card" id="autopilotCard">
-          <div class="autopilot-top">
+      <!-- TAB 1: LIVE APPS & CONNECT -->
+      <div class="tab-pane active" id="pane-live">
+        <section class="panel">
+          <div class="panel-heading">
             <div>
-              <strong id="autopilotLabel">Autopilot Mode: OFF</strong>
-              <p id="autopilotHelp">Turn ON to auto-diagnose &amp; heal failures hands-free.</p>
+              <h2>Live Website &amp; GitHub Actions Monitors</h2>
             </div>
-            <label class="switch" aria-label="Toggle Autopilot Mode">
-              <input type="checkbox" id="autopilotToggle">
-              <span class="slider"></span>
-            </label>
+            <button class="button ghost monitor-check-all" type="button" id="checkAllMonitorsButton">Check all monitors</button>
           </div>
-          <div class="autopilot-threshold">
-            <span>Safety threshold</span>
-            <select id="autopilotConfidence" aria-label="Minimum AI confidence for auto-healing">
-              <option value="0.75">75% confident</option>
-              <option value="0.85" selected>85% confident (Recommended)</option>
-              <option value="0.90">90% confident</option>
-              <option value="0.95">95% confident (Strict)</option>
+          <p class="monitor-intro">Add any public website/API URL or GitHub repo (<code>owner/repo</code>). Vercel Schedules checks them automatically every 15 minutes in production.</p>
+          <form class="monitor-form" id="monitorForm">
+            <input type="text" id="monitorName" placeholder="Friendly name (e.g. My Store API)" maxlength="100" required>
+            <select id="monitorKind" aria-label="Monitor type">
+              <option value="url">Website / API URL</option>
+              <option value="github_actions">GitHub Actions Repo</option>
             </select>
+            <input type="text" id="monitorTarget" placeholder="https://example.com or owner/repo" maxlength="500" required>
+            <button class="button primary monitor-add-btn" type="submit">Add monitor</button>
+          </form>
+          <div class="monitor-quick">
+            <span>Quick test:</span>
+            <button type="button" class="chip" id="quickHttpbin">Add Test 503 Outage (httpbin)</button>
+            <button type="button" class="chip" id="quickGithub">Add AgentPulse GitHub CI</button>
           </div>
-        </div>
+          <div class="monitor-list" id="monitorList">
+            <p class="assistant-placeholder">No live monitors added yet. Click a quick test button or add your own website / GitHub repo.</p>
+          </div>
+        </section>
 
-        <div class="agent-visual">
-          <div class="pulse-ring"><div class="pulse-core">AP</div></div>
-          <div>
-            <strong id="agentState">Standing by</strong>
-            <p id="agentDetail">No unresolved failures detected.</p>
-          </div>
-        </div>
-        <div class="agent-actions">
-          <button class="button agent-button" id="agentButton">
-            <span>Diagnose all failures</span><b>⌁</b>
-          </button>
-          <button class="button agent-secondary" id="recoverAllButton" type="button">
-            <span>Fix all failures with AI</span><b>✓</b>
-          </button>
-        </div>
-        <div class="action-key" aria-label="Recovery actions explained">
-          <span title="Wait and try again automatically">RETRY · Auto-retry</span>
-          <span title="Repair invalid input data then retry">FIX · Repair data</span>
-          <span title="Move heavy work to a high-memory server">REASSIGN · Bigger server</span>
-          <span title="Stop automation and notify a human">ESCALATE · Alert team</span>
-          <span title="Quarantine permanently broken files">DLQ · Quarantine</span>
+        <div class="two-col-grid">
+          <section class="panel">
+            <div class="panel-heading">
+              <div>
+                <h2>Connect Any Live App</h2>
+              </div>
+              <span class="shortcut">POST /api/webhooks/incident</span>
+            </div>
+            <p class="monitor-intro">Whenever your real app hits an error, send one HTTP POST here. AgentPulse diagnoses it with AI and optionally calls your <code>retry_url</code> automatically.</p>
+            <div class="snippet-tabs" role="tablist">
+              <button type="button" class="chip active" data-snippet="js">JavaScript / Next.js</button>
+              <button type="button" class="chip" data-snippet="python">Python</button>
+              <button type="button" class="chip" data-snippet="curl">cURL</button>
+              <button type="button" class="chip" data-snippet="zapier">Zapier / Make</button>
+            </div>
+            <pre class="code-box" id="webhookSnippet"></pre>
+            <div class="form-actions compact-actions">
+              <button class="button ghost" type="button" id="copySnippetButton">Copy snippet</button>
+              <button class="button primary" type="button" id="testWebhookButton"><span>Send test live app incident</span><b>→</b></button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-heading">
+              <div>
+                <h2>Slack &amp; Discord Alerts</h2>
+              </div>
+              <span class="shortcut" id="alertStatusBadge">Not connected</span>
+            </div>
+            <p class="monitor-intro">Paste a Slack Incoming Webhook or Discord Webhook URL. AgentPulse sends plain-English cards whenever a live app goes down or needs a human.</p>
+            <form id="alertQuickForm" class="alert-form">
+              <label for="alertUrlInput">Webhook URL <span>Slack, Discord, or custom HTTPS</span></label>
+              <input type="url" id="alertUrlInput" placeholder="https://hooks.slack.com/services/... or https://discord.com/api/webhooks/..." autocomplete="off">
+              <div class="checkbox-row">
+                <label class="check-item"><input type="checkbox" id="notifyFailure" checked> On live failure</label>
+                <label class="check-item"><input type="checkbox" id="notifyEscalate" checked> On human escalation / quarantine</label>
+                <label class="check-item"><input type="checkbox" id="notifyAutoHeal"> On Autopilot auto-heal</label>
+              </div>
+              <div class="form-actions compact-actions">
+                <button class="button primary" type="submit"><span>Save alerts</span><b>✓</b></button>
+                <button class="button ghost" type="button" id="testAlertButton">Send test alert</button>
+              </div>
+            </form>
+          </section>
         </div>
       </div>
-    </section>
 
-    <section class="panel assistant-panel" aria-label="Ask AgentPulse AI">
+      <!-- TAB 2: DEMO & AUTOPILOT -->
+      <div class="tab-pane" id="pane-demo" hidden>
+        <section class="panel guided-demo-banner">
+          <div>
+            <h2>See AgentPulse heal 4 real-world failures in 10 seconds</h2>
+            <p>Launches a network timeout, a broken customer list, an out-of-memory PDF export, and a corrupted backup — then diagnoses every failure automatically.</p>
+          </div>
+          <button class="button primary demo-cta" type="button" id="interactiveDemoButton">
+            <span>Run 10-Second Demo</span><b>→</b>
+          </button>
+        </section>
+
+        <section class="workspace">
+          <div class="panel launch-panel">
+            <div class="panel-heading">
+              <div><h2>Try one scenario at a time</h2></div>
+              <span class="shortcut">Safe sandbox</span>
+            </div>
+            <form id="taskForm">
+              <div class="scenario-grid" id="scenarioGrid" role="radiogroup" aria-label="Real-world job scenarios"></div>
+              <select id="taskType" name="taskType" class="sr-only" aria-label="Workload type"></select>
+              <div class="scenario-explain">
+                <strong id="scenarioTitle">Select a scenario</strong>
+                <p id="taskDescription" class="field-help"></p>
+                <span id="scenarioOutcome" class="scenario-outcome"></span>
+              </div>
+              <details class="advanced-box">
+                <summary>Developer details: Edit raw JSON input (optional)</summary>
+                <label for="payload">Input payload <span>JSON</span></label>
+                <textarea id="payload" name="payload" spellcheck="false"></textarea>
+              </details>
+              <div class="form-actions">
+                <button class="button primary" type="submit" id="submitButton">
+                  <span>Run selected scenario</span><b>→</b>
+                </button>
+                <button class="button ghost" type="button" id="demoButton">Launch all 4 failures</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel agent-panel">
+            <div class="panel-heading">
+              <div><h2>Autopilot engine</h2></div>
+              <button class="icon-button" id="refreshButton" aria-label="Refresh dashboard">↻</button>
+            </div>
+
+            <div class="autopilot-card" id="autopilotCard">
+              <div class="autopilot-top">
+                <div>
+                  <strong id="autopilotLabel">Autopilot Mode: OFF</strong>
+                  <p id="autopilotHelp">Turn ON to auto-diagnose &amp; heal failures hands-free.</p>
+                </div>
+                <label class="switch" aria-label="Toggle Autopilot Mode">
+                  <input type="checkbox" id="autopilotToggle">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="autopilot-threshold">
+                <span>Safety threshold</span>
+                <select id="autopilotConfidence" aria-label="Minimum AI confidence for auto-healing">
+                  <option value="0.75">75% confident</option>
+                  <option value="0.85" selected>85% confident (Recommended)</option>
+                  <option value="0.90">90% confident</option>
+                  <option value="0.95">95% confident (Strict)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="agent-visual">
+              <div class="pulse-ring"><div class="pulse-core">AP</div></div>
+              <div>
+                <strong id="agentState">Standing by</strong>
+                <p id="agentDetail">No unresolved failures detected.</p>
+              </div>
+            </div>
+            <div class="agent-actions">
+              <button class="button agent-button" id="agentButton">
+                <span>Diagnose all failures</span><b>⌁</b>
+              </button>
+              <button class="button agent-secondary" id="recoverAllButton" type="button">
+                <span>Fix all failures with AI</span><b>✓</b>
+              </button>
+            </div>
+            <div class="action-key" aria-label="Recovery actions explained">
+              <span title="Wait and try again automatically">Auto-Retry</span>
+              <span title="Repair invalid input data then retry">Repair Data</span>
+              <span title="Move heavy work to a high-memory server">Bigger Server</span>
+              <span title="Stop automation and notify a human">Alert Human</span>
+              <span title="Quarantine permanently broken files">Quarantine</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 3: ASK AI & HISTORY -->
+      <div class="tab-pane" id="pane-history" hidden>
+        <section class="panel assistant-panel" aria-label="Ask AgentPulse AI">
+          <div class="panel-heading">
+            <div>
+              <h2>Ask AgentPulse AI</h2>
+            </div>
+            <span class="shortcut" id="assistantSource">Any AI model · Live data</span>
+          </div>
+          <div class="prompt-chips" id="promptChips">
+            <button type="button" class="chip" data-question="Summarize today's system health for my manager">Summarize health for my manager</button>
+            <button type="button" class="chip" data-question="Why did jobs fail recently?">Why did jobs fail recently?</button>
+            <button type="button" class="chip" data-question="Check my live websites and GitHub monitors">Live websites &amp; GitHub monitors</button>
+            <button type="button" class="chip" data-question="What has Autopilot fixed automatically?">What did Autopilot fix automatically?</button>
+          </div>
+          <form class="assistant-form" id="assistantForm">
+            <input
+              type="text"
+              id="assistantInput"
+              placeholder="Ask anything in plain English, e.g. 'Is everything healthy right now?'"
+              maxlength="500"
+              required
+            >
+            <button class="button primary assistant-submit" type="submit" id="assistantSubmit">
+              <span>Ask AI</span><b>→</b>
+            </button>
+          </form>
+          <div class="assistant-reply" id="assistantReply">
+            <p class="assistant-placeholder">Click any question above or type your own to get a plain-English report based on live monitors, tasks, and AI decisions.</p>
+          </div>
+        </section>
+
+        <section class="activity-section">
+          <div class="section-heading">
+            <div><h2>Activity &amp; AI explanations</h2></div>
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-view="tasks">Jobs (<span id="taskCount">0</span>)</button>
+              <button class="tab" data-view="decisions">AI decisions (<span id="decisionCount">0</span>)</button>
+            </div>
+          </div>
+          <div class="activity-list" id="activityList">
+            <div class="empty-state"><div class="empty-icon">⌁</div><strong>No activity yet</strong><p>Open <em>Demo &amp; Autopilot</em> to run the 10-second demo, or check a live monitor in <em>Live Apps &amp; Connect</em>.</p></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- AI MODEL BYOK MODAL -->
+  <div class="modal-backdrop" id="aiModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle">
       <div class="panel-heading">
         <div>
-          <span class="kicker">Step 3 · Plain-English Ops Copilot</span>
-          <h2>Ask AgentPulse AI</h2>
+          <h2 id="aiModalTitle">Choose Any AI Model</h2>
         </div>
-        <span class="shortcut" id="assistantSource">Live system data</span>
+        <button class="icon-button dark" type="button" id="aiModalClose" aria-label="Close AI settings">×</button>
       </div>
-      <div class="prompt-chips" id="promptChips">
-        <button type="button" class="chip" data-question="Summarize today's system health for my manager">Summarize health for my manager</button>
-        <button type="button" class="chip" data-question="Why did jobs fail recently?">Why did jobs fail recently?</button>
-        <button type="button" class="chip" data-question="Which job fails the most often?">Which job fails most often?</button>
-        <button type="button" class="chip" data-question="What has Autopilot fixed automatically?">What did Autopilot fix automatically?</button>
-      </div>
-      <form class="assistant-form" id="assistantForm">
-        <input
-          type="text"
-          id="assistantInput"
-          placeholder="Ask anything in plain English, e.g. 'Is everything healthy right now?'"
-          maxlength="500"
-          required
-        >
-        <button class="button primary assistant-submit" type="submit" id="assistantSubmit">
-          <span>Ask AI</span><b>→</b>
-        </button>
+      <p class="modal-help">Your API key stays <strong>only inside your own browser session</strong> and is never saved to the server database. Leave it empty to use the 100% free Built-in Engine.</p>
+      <form id="aiSettingsForm">
+        <label for="aiProviderSelect">AI Provider</label>
+        <select id="aiProviderSelect"></select>
+        <p id="aiProviderHint" class="field-help"></p>
+        <div id="aiKeyGroup">
+          <label for="aiApiKeyInput">API Key <span>Stored only in this browser tab</span></label>
+          <input type="password" id="aiApiKeyInput" placeholder="Paste your API key (optional for free built-in mode)" autocomplete="off">
+        </div>
+        <div id="aiModelGroup">
+          <label for="aiModelInput">Model name <span>Optional override</span></label>
+          <input type="text" id="aiModelInput" placeholder="Leave blank to use recommended default">
+        </div>
+        <div id="aiBaseUrlGroup" hidden>
+          <label for="aiBaseUrlInput">Base URL <span>OpenAI-compatible endpoint</span></label>
+          <input type="url" id="aiBaseUrlInput" placeholder="https://api.deepseek.com/v1">
+        </div>
+        <div class="modal-status" id="aiModalStatus"></div>
+        <div class="modal-actions">
+          <button class="button ghost" type="button" id="aiTestButton">Test connection</button>
+          <button class="button ghost" type="button" id="aiResetButton">Use Free Built-in</button>
+          <button class="button primary" type="submit"><span>Save for this session</span><b>✓</b></button>
+        </div>
       </form>
-      <div class="assistant-reply" id="assistantReply">
-        <p class="assistant-placeholder">Click any question above or type your own to get a plain-English report based on live tasks and AI decisions.</p>
-      </div>
-    </section>
+    </div>
+  </div>
 
-    <section class="activity-section">
-      <div class="section-heading">
-        <div><span class="kicker">Live operations</span><h2>Activity &amp; AI explanations</h2></div>
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-view="tasks">Jobs (<span id="taskCount">0</span>)</button>
-          <button class="tab" data-view="decisions">AI decisions (<span id="decisionCount">0</span>)</button>
+  <!-- CLERK SETUP HINT MODAL (shown only when CLERK_PUBLISHABLE_KEY is not yet configured) -->
+  <div class="modal-backdrop" id="clerkModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="clerkModalTitle">
+      <div class="panel-heading">
+        <div>
+          <h2 id="clerkModalTitle">Enable Clerk Sign-In</h2>
         </div>
+        <button class="icon-button dark" type="button" id="clerkModalClose" aria-label="Close Clerk guide">×</button>
       </div>
-      <div class="activity-list" id="activityList">
-        <div class="empty-state"><div class="empty-icon">⌁</div><strong>No activity yet</strong><p>Click "Launch all 4 failure demos" above to see AgentPulse in action.</p></div>
+      <p class="modal-help">Clerk JWT verification is built into AgentPulse! Add your Clerk keys to enable Google, GitHub, and Email sign-in with private per-user monitors and alerts:</p>
+      <ol class="setup-steps">
+        <li>Create a free app at <strong>dashboard.clerk.com</strong> (or authorize the Clerk plugin).</li>
+        <li>Copy your <code>CLERK_PUBLISHABLE_KEY</code> (<code>pk_test_...</code> or <code>pk_live_...</code>) into <code>.env</code> or Vercel Environment Variables.</li>
+        <li>Optionally set <code>REQUIRE_AUTH=true</code> if you want visitors to sign in before viewing the dashboard.</li>
+      </ol>
+      <div class="modal-actions">
+        <button class="button primary" type="button" id="clerkModalDone"><span>Got it, continue as Demo Guest</span><b>→</b></button>
       </div>
-    </section>
-  </main>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status"></div>
   <script src="/assets/app.js" defer></script>
