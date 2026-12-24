@@ -13,3 +13,5 @@ data/*.db-*
 .tools/
 .tmp-*
 .DS_Store
+LEARN.md
+learn.md
